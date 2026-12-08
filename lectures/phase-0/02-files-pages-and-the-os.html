@@ -1,0 +1,1239 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>0.2 Files, pages and the OS — mkdb</title>
+<link rel="stylesheet" href="../assets/lecture.css">
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" class="arrowhead"/>
+    </marker>
+    <marker id="arr-hi" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" class="arrowhead-hi"/>
+    </marker>
+  </defs>
+</svg>
+
+<header class="topbar">
+  <a class="brand" href="../index.html">mk<span>db</span></a>
+  <span class="crumb">/ Phase 0 — Foundations / 0.2</span>
+</header>
+
+<div class="layout">
+
+<nav class="toc">
+  <h2>On this page</h2>
+  <ol>
+    <li><a href="#why">1. Why</a></li>
+    <li><a href="#theory">2. Files, pages, the OS</a>
+      <ol>
+        <li><a href="#array">A file of pages</a></li>
+        <li><a href="#pread">Reading and writing</a></li>
+        <li><a href="#durable">When is it saved?</a></li>
+        <li><a href="#fsyncgate">When fsync fails</a></li>
+        <li><a href="#torn">Torn pages</a></li>
+        <li><a href="#page-size">Page size</a></li>
+      </ol>
+    </li>
+    <li><a href="#real-dbs">3. How real databases do it</a></li>
+    <li><a href="#design">4. Our design</a></li>
+    <li><a href="#cpp">5. C++ corner</a></li>
+    <li><a href="#hands-on">6. Hands-on</a></li>
+    <li><a href="#see-it">7. See it</a></li>
+    <li><a href="#check">8. Check yourself</a></li>
+    <li><a href="#reading">9. Further reading</a></li>
+  </ol>
+</nav>
+
+<main>
+
+<div class="lecture-header">
+  <p class="eyebrow">Phase 0 · Lecture 2</p>
+  <h1>Files, pages and the OS</h1>
+  <p class="subtitle">The bottom of the stack: turn "page 7" into bytes in a file, and learn exactly when those bytes are safe from a crash.</p>
+  <div class="meta">
+    <span class="pill">Reading ~45 min</span>
+    <span class="pill">Hands-on ~4–6 h</span>
+    <span class="pill">You build: <code>DiskManager</code>, <code>hexdump</code>, 5 new commands</span>
+  </div>
+</div>
+
+<!-- ====================================================== 1 -->
+<h2 id="why"><span class="num">1</span>Why</h2>
+
+<p>Every layer above us thinks in <strong>pages</strong>: "give me page 7", "write page 12". Someone has to turn that into real bytes in a real file. That's the <strong>disk manager</strong>, the bottom box of the stack from lecture 0.1.</p>
+<p>The disk manager has two jobs:</p>
+<ol>
+  <li><strong>Address pages.</strong> Page N lives at a fixed place in the file. Read it, write it, add new ones.</li>
+  <li><strong>Keep the promise.</strong> When the database says "saved", the bytes must survive a crash or a power cut. This turns out to be the hard part. The operating system lies to you by default, for good reasons, and you must know exactly how to make it tell the truth.</li>
+</ol>
+
+<!-- ====================================================== 2 -->
+<h2 id="theory"><span class="num">2</span>Files, pages and the OS</h2>
+
+<h3 id="array">2.1 A database file is an array of pages</h3>
+<p>Our database is one file, cut into 4 KB pages laid end to end. Page N starts at byte <code>N × 4096</code>. No index, no lookup table: the address of a page is plain arithmetic.</p>
+
+<figure class="diagram">
+<svg viewBox="0 0 760 250" role="img" aria-label="The file as an array of 4 KB pages, with page 0 as the header">
+  <text x="20" y="16" class="small bold">dev.mkdb — page N starts at byte N × 4096</text>
+  <g class="small" text-anchor="middle">
+    <rect class="l5" x="20"  y="28" width="110" height="44" rx="4"/><text x="75"  y="48" class="bold">page 0</text><text x="75" y="63" class="tiny">header</text>
+    <rect class="l4" x="140" y="28" width="110" height="44" rx="4"/><text x="195" y="48" class="bold">page 1</text><text x="195" y="63" class="tiny">data</text>
+    <rect class="l4" x="260" y="28" width="110" height="44" rx="4"/><text x="315" y="48" class="bold">page 2</text><text x="315" y="63" class="tiny">data</text>
+    <rect class="l4" x="380" y="28" width="110" height="44" rx="4"/><text x="435" y="48" class="bold">page 3</text><text x="435" y="63" class="tiny">data</text>
+    <rect class="l4" x="500" y="28" width="110" height="44" rx="4"/><text x="555" y="48" class="bold">page 4</text><text x="555" y="63" class="tiny">data</text>
+    <rect class="box dash" x="620" y="28" width="110" height="44" rx="4"/><text x="675" y="48">page 5</text><text x="675" y="63" class="tiny muted">allocate_page()</text>
+  </g>
+  <g class="tiny muted mono">
+    <text x="20" y="88">0</text><text x="140" y="88">4096</text><text x="260" y="88">8192</text>
+    <text x="380" y="88">12288</text><text x="500" y="88">16384</text><text x="620" y="88">20480</text>
+  </g>
+  <line class="line dash" x1="20" y1="94" x2="20" y2="138"/>
+  <line class="line dash" x1="130" y1="94" x2="740" y2="138"/>
+  <g class="small" text-anchor="middle">
+    <rect class="l1" x="20"  y="140" width="150" height="44"/><text x="95"  y="160" class="mono">4d 4b 44 42</text><text x="95" y="176" class="tiny">"M" "K" "D" "B"</text>
+    <rect class="l2" x="170" y="140" width="150" height="44"/><text x="245" y="160" class="mono">01 00 00 00</text><text x="245" y="176" class="tiny">1</text>
+    <rect class="l3" x="320" y="140" width="150" height="44"/><text x="395" y="160" class="mono">00 10 00 00</text><text x="395" y="176" class="tiny">4096</text>
+    <rect class="box" x="470" y="140" width="270" height="44"/><text x="605" y="167" class="mono">00 00 00 00 … 00</text>
+  </g>
+  <g class="tiny">
+    <text x="20" y="202" class="bold">bytes 0–3: magic</text>
+    <text x="170" y="202" class="bold">bytes 4–7: format version</text>
+    <text x="320" y="202" class="bold">bytes 8–11: page size</text>
+    <text x="470" y="202" class="bold">bytes 12–4095: zeros</text>
+    <text x="20" y="218" class="muted">"is this an mkdb file?"</text>
+    <text x="170" y="218" class="muted">"can this code read it?"</text>
+    <text x="320" y="218" class="muted">"same page size as us?"</text>
+    <text x="470" y="218" class="muted">room for later fields: free list, checksum…</text>
+  </g>
+  <text x="20" y="242" class="tiny muted">The numbers are stored little-endian (lowest byte first), which is why 4096 = 0x1000 shows as 00 10 00 00. Lecture 0.3 explains.</text>
+</svg>
+<figcaption><b>Figure 1.</b> The file is pages end to end. Page 0 is the <b>header page</b>: it never holds data, and <code>open()</code> checks it before trusting the file (decision D9).</figcaption>
+</figure>
+
+<p>Why reserve page 0 for a header?</p>
+<ul>
+  <li><strong>Catch mistakes early.</strong> Opening a JPEG, an empty file or a file from a future format version fails right away with a clear error, instead of returning garbage later.</li>
+  <li><strong>A free "null".</strong> Page 0 is never a data page, so later modules can use page id 0 to mean "no page", for example as an empty pointer in a B+tree. SQLite does the same; InnoDB uses <code>0xFFFFFFFF</code> instead.</li>
+</ul>
+
+<h3 id="pread">2.2 Reading and writing at an offset</h3>
+<p>The operating system hands you a <strong>file descriptor</strong> (fd): a small integer, like <code>3</code>, that stands for an open file. To move bytes you call into the kernel, the core of the OS, through <strong>system calls</strong>:</p>
+<div class="table-wrap"><table>
+  <thead><tr><th>Call</th><th>What it does</th></tr></thead>
+  <tbody>
+    <tr><td><code>open(path, flags)</code></td><td>Opens (or with <code>O_CREAT</code>, creates) a file. Returns an fd, or -1 and sets <code>errno</code> to say why.</td></tr>
+    <tr><td><code>pread(fd, buf, n, offset)</code></td><td>Reads <code>n</code> bytes starting at <code>offset</code> into <code>buf</code>.</td></tr>
+    <tr><td><code>pwrite(fd, buf, n, offset)</code></td><td>Writes <code>n</code> bytes from <code>buf</code> at <code>offset</code>. Writing past the end makes the file longer.</td></tr>
+    <tr><td><code>fdatasync(fd)</code> / <code>fsync(fd)</code></td><td>Waits until earlier writes are on durable storage (section 2.3).</td></tr>
+    <tr><td><code>fstat(fd, &amp;st)</code></td><td>File information, including its size.</td></tr>
+    <tr><td><code>close(fd)</code></td><td>Releases the fd.</td></tr>
+  </tbody>
+</table></div>
+<p>Why <code>pread</code>/<code>pwrite</code> instead of plain <code>read</code>/<code>write</code>? Plain ones use a hidden "current position" that you move with <code>lseek</code>: two calls instead of one, and a race if two threads share the fd. SQLite, PostgreSQL and InnoDB all use <code>pread</code>/<code>pwrite</code>.</p>
+
+<div class="callout pitfall">
+  <span class="label">Pitfall: a call can do less than you asked</span>
+  <ul>
+    <li><strong>Short transfer.</strong> <code>pwrite</code> may write <em>fewer</em> bytes than asked (for example, when the disk fills up). It returns how many it did. You must loop until all 4096 are done.</li>
+    <li><strong>EINTR.</strong> A call can fail with <code>errno == EINTR</code> if a signal interrupted it before it did anything. That isn't a real error: just try again.</li>
+    <li><strong>End of file.</strong> <code>pread</code> returning 0 means you hit the end of the file. For us, inside a page that should exist, that's an error.</li>
+  </ul>
+  <p>Every real database wraps these calls in a loop that handles all three. You'll write that loop.</p>
+</div>
+
+<h3 id="durable">2.3 When is it actually saved?</h3>
+<p>This is the most important idea in the lecture. <strong>When <code>pwrite</code> returns, your data is not on the disk.</strong> It's in RAM.</p>
+
+<figure class="diagram">
+<svg viewBox="0 0 760 340" role="img" aria-label="The path of a write from your buffer to durable storage">
+  <g class="small bold" text-anchor="middle">
+    <text x="585" y="20">survives a</text>
+    <text x="545" y="38" class="tiny">program crash</text>
+    <text x="665" y="38" class="tiny">power cut</text>
+  </g>
+
+  <rect class="l2" x="20" y="50"  width="300" height="46" rx="6"/><text x="36" y="70" class="bold">Your program's memory</text><text x="36" y="87" class="tiny">the Page you filled</text>
+  <rect class="l4" x="20" y="130" width="300" height="46" rx="6"/><text x="36" y="150" class="bold">Kernel page cache (RAM)</text><text x="36" y="167" class="tiny">the OS's copy, marked "dirty"</text>
+  <rect class="l3" x="20" y="210" width="300" height="46" rx="6"/><text x="36" y="230" class="bold">Device write cache</text><text x="36" y="247" class="tiny">RAM inside the SSD or disk</text>
+  <rect class="l5" x="20" y="290" width="300" height="46" rx="6"/><text x="36" y="310" class="bold">Durable storage</text><text x="36" y="327" class="tiny">flash cells / magnetic platter</text>
+
+  <line class="line" x1="170" y1="96"  x2="170" y2="128" marker-end="url(#arr)"/>
+  <line class="line" x1="170" y1="176" x2="170" y2="208" marker-end="url(#arr)"/>
+  <line class="line" x1="170" y1="256" x2="170" y2="288" marker-end="url(#arr)"/>
+  <g class="small">
+    <text x="184" y="110"><tspan class="mono bold">pwrite()</tspan> copies the bytes here and</text>
+    <text x="184" y="124">returns at once. Fast, but only RAM.</text>
+    <text x="184" y="190">the kernel writes dirty pages back</text>
+    <text x="184" y="204">"soon" (seconds), or <tspan class="bold">now</tspan>, on fsync</text>
+    <text x="184" y="270"><tspan class="mono bold">fsync</tspan> / <tspan class="mono bold">fdatasync</tspan> also tell</text>
+    <text x="184" y="284">the device to flush this cache</text>
+  </g>
+
+  <g class="bold" text-anchor="middle">
+    <text x="545" y="79" class="hi-fill">✗</text><text x="665" y="79" class="hi-fill">✗</text>
+    <text x="545" y="159" class="t1">✓</text><text x="665" y="159" class="hi-fill">✗</text>
+    <text x="545" y="239" class="t1">✓</text><text x="665" y="239" class="hi-fill">✗</text>
+    <text x="545" y="319" class="t1">✓</text><text x="665" y="319" class="t1">✓</text>
+  </g>
+  <line class="line dash" x1="480" y1="104" x2="740" y2="104"/>
+  <line class="line dash" x1="480" y1="184" x2="740" y2="184"/>
+  <line class="line dash" x1="480" y1="264" x2="740" y2="264"/>
+</svg>
+<figcaption><b>Figure 2.</b> Where your bytes are after each step. Only the bottom level survives losing power, and only <code>fsync</code>/<code>fdatasync</code> waits for the bytes to get there.</figcaption>
+</figure>
+
+<p>The OS buffers writes on purpose: it can merge many small writes into a few big ones, and your program doesn't wait for slow hardware. That's great for most programs. A database needs one extra thing: a way to say "wait until it's really there". That's what these calls do:</p>
+<ul>
+  <li><strong><code>fsync(fd)</code></strong> pushes the file's data <em>and</em> all its metadata (size, modification time…) to durable storage, and returns only when that's done.</li>
+  <li><strong><code>fdatasync(fd)</code></strong> does the same, but skips metadata that isn't needed to read the data back, such as the modification time. It still includes a size change, so it's enough even after growing the file. It's a bit faster, and it's what we'll use.</li>
+</ul>
+
+<div class="callout pitfall">
+  <span class="label">Pitfall: a new file's <em>name</em> needs syncing too</span>
+  <p>A file's name lives in its <strong>directory</strong>, which is a separate thing on disk. Syncing the file doesn't sync the directory. Create a file, write it, <code>fdatasync</code> it, lose power, and the file can be gone. Its bytes were safe, but nothing pointed to them anymore. The fix: after creating the file, open its directory and <code>fsync</code> that too. SQLite and PostgreSQL both do it.</p>
+</div>
+
+<h3 id="fsyncgate">2.4 When fsync fails: "fsyncgate"</h3>
+<p>What should a database do if <code>fsync</code> returns an error? The obvious answer, "try again", turns out to be wrong. PostgreSQL learned this the hard way in 2018:</p>
+
+<figure class="diagram">
+<svg viewBox="0 0 760 190" role="img" aria-label="Timeline of the 2018 fsync problem">
+  <g class="small">
+    <rect class="l2" x="10"  y="20" width="170" height="80" rx="6"/>
+    <text x="22" y="42" class="bold">① write page 7</text><text x="22" y="60">The new bytes sit in the</text><text x="22" y="76">page cache, marked dirty.</text>
+    <rect class="l4" x="195" y="20" width="170" height="80" rx="6"/>
+    <text x="207" y="42" class="bold">② fsync → error</text><text x="207" y="60">The disk had a problem.</text><text x="207" y="76">Postgres logs it, carries on.</text>
+    <rect class="l3" x="380" y="20" width="170" height="80" rx="6"/>
+    <text x="392" y="42" class="bold">③ the kernel moves on</text><text x="392" y="60">Linux marks page 7 clean,</text><text x="392" y="76">or drops it. Bytes gone.</text>
+    <rect class="box hi" x="565" y="20" width="185" height="80" rx="6" style="stroke-width:2"/>
+    <text x="577" y="42" class="bold hi-fill">④ fsync again → OK!</text><text x="577" y="60">Nothing dirty left to flush,</text><text x="577" y="76">so it "succeeds". Data lost.</text>
+  </g>
+  <line class="line" x1="180" y1="60" x2="193" y2="60" marker-end="url(#arr)"/>
+  <line class="line" x1="365" y1="60" x2="378" y2="60" marker-end="url(#arr)"/>
+  <line class="line" x1="550" y1="60" x2="563" y2="60" marker-end="url(#arr)"/>
+  <rect class="l1" x="10" y="118" width="740" height="66" rx="6"/>
+  <text x="26" y="138" class="small bold">The fix (Postgres, 2019): a failed fsync crashes the server on purpose.</text>
+  <text x="26" y="156" class="small">Recovery then replays the write-ahead log, which still has the data.</text>
+  <text x="26" y="174" class="small">Our version: after a failed sync, the DiskManager refuses to write again.</text>
+</svg>
+<figcaption><b>Figure 3.</b> "fsyncgate". After an fsync error, the OS may already have thrown your data away, so a later "success" proves nothing.</figcaption>
+</figure>
+
+<p>Our rule: <strong>a failed <code>sync()</code> poisons the DiskManager.</strong> It returns the error, and every later write, allocate or sync returns <code>Poisoned</code>. The program must stop writing and, once we have a write-ahead log, recover from it.</p>
+
+<h3 id="torn">2.5 Torn pages</h3>
+<p>Disks write in small units called <strong>sectors</strong>: 512 bytes or 4 KB. A database page bigger than a sector is several separate writes. If the power cuts in the middle, the page ends up half new, half old: a <strong>torn page</strong>.</p>
+
+<figure class="diagram">
+<svg viewBox="0 0 760 200" role="img" aria-label="An 8 KB page written as 16 sectors, torn by a power cut">
+  <g class="small">
+    <text x="10" y="52">before</text>
+    <text x="10" y="102">writing</text>
+    <text x="10" y="152">after power cut</text>
+  </g>
+    <g class="tiny" text-anchor="middle">
+    <!-- row 1: all old -->
+    <rect class="l5" x="130" y="32" width="36" height="30"/><rect class="l5" x="168" y="32" width="36" height="30"/><rect class="l5" x="206" y="32" width="36" height="30"/><rect class="l5" x="244" y="32" width="36" height="30"/>
+    <rect class="l5" x="282" y="32" width="36" height="30"/><rect class="l5" x="320" y="32" width="36" height="30"/><rect class="l5" x="358" y="32" width="36" height="30"/><rect class="l5" x="396" y="32" width="36" height="30"/>
+    <rect class="l5" x="434" y="32" width="36" height="30"/><rect class="l5" x="472" y="32" width="36" height="30"/><rect class="l5" x="510" y="32" width="36" height="30"/><rect class="l5" x="548" y="32" width="36" height="30"/>
+    <rect class="l5" x="586" y="32" width="36" height="30"/><rect class="l5" x="624" y="32" width="36" height="30"/><rect class="l5" x="662" y="32" width="36" height="30"/><rect class="l5" x="700" y="32" width="36" height="30"/>
+    <!-- row 2: all new -->
+    <rect class="l2" x="130" y="82" width="36" height="30"/><rect class="l2" x="168" y="82" width="36" height="30"/><rect class="l2" x="206" y="82" width="36" height="30"/><rect class="l2" x="244" y="82" width="36" height="30"/>
+    <rect class="l2" x="282" y="82" width="36" height="30"/><rect class="l2" x="320" y="82" width="36" height="30"/><rect class="l2" x="358" y="82" width="36" height="30"/><rect class="l2" x="396" y="82" width="36" height="30"/>
+    <rect class="l2" x="434" y="82" width="36" height="30"/><rect class="l2" x="472" y="82" width="36" height="30"/><rect class="l2" x="510" y="82" width="36" height="30"/><rect class="l2" x="548" y="82" width="36" height="30"/>
+    <rect class="l2" x="586" y="82" width="36" height="30"/><rect class="l2" x="624" y="82" width="36" height="30"/><rect class="l2" x="662" y="82" width="36" height="30"/><rect class="l2" x="700" y="82" width="36" height="30"/>
+    <!-- row 3: 9 new, 7 old -->
+    <rect class="l2" x="130" y="132" width="36" height="30"/><rect class="l2" x="168" y="132" width="36" height="30"/><rect class="l2" x="206" y="132" width="36" height="30"/><rect class="l2" x="244" y="132" width="36" height="30"/>
+    <rect class="l2" x="282" y="132" width="36" height="30"/><rect class="l2" x="320" y="132" width="36" height="30"/><rect class="l2" x="358" y="132" width="36" height="30"/><rect class="l2" x="396" y="132" width="36" height="30"/>
+    <rect class="l2" x="434" y="132" width="36" height="30"/><rect class="l5" x="472" y="132" width="36" height="30"/><rect class="l5" x="510" y="132" width="36" height="30"/><rect class="l5" x="548" y="132" width="36" height="30"/>
+    <rect class="l5" x="586" y="132" width="36" height="30"/><rect class="l5" x="624" y="132" width="36" height="30"/><rect class="l5" x="662" y="132" width="36" height="30"/><rect class="l5" x="700" y="132" width="36" height="30"/>
+  </g>
+  <g class="tiny" text-anchor="middle">
+    <text x="148" y="51">old</text><text x="718" y="51">old</text>
+    <text x="148" y="101">new</text><text x="718" y="101">new</text>
+    <text x="148" y="151">new</text><text x="452" y="151">new</text><text x="490" y="151">old</text><text x="718" y="151">old</text>
+  </g>
+  <line class="line hi dash" x1="470" y1="72" x2="470" y2="172" style="stroke-width:2"/>
+  <text x="476" y="182" class="tiny hi-fill bold">power cut</text>
+  <text x="130" y="20" class="tiny muted">one 8 KB page = 16 sectors of 512 bytes, written one after another</text>
+  <text x="130" y="196" class="tiny muted">The page is now neither version. Nothing on disk says so.</text>
+</svg>
+<figcaption><b>Figure 4.</b> A torn page. Bigger pages span more sectors, so they are more exposed.</figcaption>
+</figure>
+
+<p>A torn page is nasty because nothing marks it as broken: the bytes just look like data. Each system has a defense (section 3), and so will we in Phase 6, when we build the write-ahead log. For now it's one more reason for <strong>4 KB pages</strong>: on most modern disks that's exactly one sector, so a write is much less likely to tear. "Less likely" isn't "never", though: only the device can promise a write is all-or-nothing.</p>
+
+<h3 id="page-size">2.6 Choosing the page size</h3>
+<div class="table-wrap"><table>
+  <thead><tr><th>Bigger pages (16–64 KB)</th><th>Smaller pages (4 KB)</th></tr></thead>
+  <tbody>
+    <tr><td>More keys per B+tree node, so fewer levels. A 16 KB node holds about 1,000 keys, so 3 levels reach about a billion rows.</td><td>About 250 keys per node: 3 levels reach about 15 million rows. One more level for big tables.</td></tr>
+    <tr><td>Good for long scans, and large rows fit without spilling into extra pages.</td><td>Changing one row rewrites 4 KB, not 16 KB: less <strong>write amplification</strong> (bytes written ÷ bytes actually changed).</td></tr>
+    <tr><td>More sectors per page, so more exposed to tearing.</td><td>Matches the OS memory page, the filesystem block and a typical SSD sector.</td></tr>
+  </tbody>
+</table></div>
+<p>We chose <strong>4 KB</strong> (decision D9). It's also better for learning: B+tree splits show up with a few hundred keys instead of thousands, and one page fits on screen in a hex dump.</p>
+
+<!-- ====================================================== 3 -->
+<h2 id="real-dbs"><span class="num">3</span>How real databases do it</h2>
+
+<div class="table-wrap"><table>
+  <thead><tr><th></th><th>SQLite</th><th>PostgreSQL</th><th>InnoDB (MySQL)</th></tr></thead>
+  <tbody>
+    <tr><td><strong>Page size</strong></td><td>4 KB default; 512 B–64 KB, chosen per database</td><td>8 KB, chosen when PostgreSQL is compiled</td><td>16 KB default; 4–64 KB, chosen once at install</td></tr>
+    <tr><td><strong>Files</strong></td><td>One file (+ a <code>-journal</code> or <code>-wal</code> file)</td><td>One file per table and index, split into 1 GB pieces</td><td>One <code>.ibd</code> file per table, plus shared system files</td></tr>
+    <tr><td><strong>First page</strong></td><td>Numbered from <strong>1</strong>; page 1 starts with a 100-byte header</td><td>Block 0 is an ordinary page; metadata lives in catalog tables</td><td>Page 0 of each file is a header page</td></tr>
+    <tr><td><strong>Offset of page N</strong></td><td><code>(N − 1) × size</code></td><td>file <code>N ÷ 131072</code>, offset <code>8192 × (N mod 131072)</code></td><td><code>N × size</code></td></tr>
+    <tr><td><strong>Torn-page defense</strong></td><td>Journal keeps whole original pages; WAL frames carry checksums</td><td><code>full_page_writes</code>: the first change to a page after a checkpoint logs the whole page</td><td><strong>Doublewrite buffer</strong>: write pages to a side file first, then to their real place</td></tr>
+    <tr><td><strong>Uses the OS page cache?</strong></td><td>Yes</td><td>Yes</td><td>No: <code>O_DIRECT</code> bypasses it by default</td></tr>
+    <tr><td><strong>After a failed fsync</strong></td><td>Returns an I/O error</td><td>PANIC: crash, then recover from the WAL</td><td>Crashes on purpose, then recovers</td></tr>
+  </tbody>
+</table></div>
+
+<p>A few details worth knowing:</p>
+<ul>
+  <li><strong>SQLite</strong> stores its page size inside the file (bytes 16–17 of the header), so one program can open databases with different page sizes. Its header starts with the text <code>SQLite format 3</code>, the same idea as our <code>MKDB</code>.</li>
+  <li><strong>PostgreSQL</strong> has no file header at all. Every table and index is its own file named by a number (<code>base/16384/24576</code>), with side files for free-space tracking (<code>_fsm</code>) and visibility (<code>_vm</code>).</li>
+  <li><strong>InnoDB</strong> starts every page with a 38-byte header holding a checksum, the page's own number, the previous and next page, and the log position of its last change. Our page header (Phase 1) will borrow some of that.</li>
+</ul>
+
+<h3>Where to look in the source</h3>
+<div class="table-wrap"><table>
+  <thead><tr><th>System</th><th>File</th><th>Read these functions</th></tr></thead>
+  <tbody>
+    <tr><td>SQLite</td><td><code>src/os_unix.c</code></td><td><code>seekAndRead</code> (the pread loop), <code>seekAndWriteFd</code>, <code>unixSync</code> → <code>full_fsync</code>, <code>openDirectory</code> (the directory sync)</td></tr>
+    <tr><td>SQLite</td><td><code>src/os.c</code></td><td>The VFS (virtual file system) layer: one table of function pointers per OS</td></tr>
+    <tr><td>PostgreSQL</td><td><code>src/backend/storage/smgr/md.c</code></td><td>The comment at the top, then <code>mdextend</code>, <code>mdreadv</code>, <code>mdwritev</code>, <code>_mdfd_getseg</code></td></tr>
+    <tr><td>PostgreSQL</td><td><code>src/backend/storage/file/fd.c</code></td><td><code>FileReadV</code> (EINTR retry), <code>pg_fdatasync</code>, <code>fsync_parent_path</code>, <code>data_sync_elevel</code> (the PANIC)</td></tr>
+    <tr><td>InnoDB</td><td><code>storage/innobase/os/os0file.cc</code></td><td><code>SyncFileIO::execute_with_retry</code>, <code>os_file_fsync_posix</code></td></tr>
+    <tr><td>InnoDB</td><td><code>storage/innobase/buf/buf0dblwr.cc</code></td><td>The doublewrite buffer</td></tr>
+  </tbody>
+</table></div>
+
+<!-- ====================================================== 4 -->
+<h2 id="design"><span class="num">4</span>Our design</h2>
+
+<h3>4.1 What's new, and how it plugs in</h3>
+
+<figure class="diagram">
+<svg viewBox="0 0 760 290" role="img" aria-label="The modules of mkdb after lecture 0.2">
+  <rect class="box" x="300" y="14" width="180" height="44" rx="6"/><text x="390" y="34" class="bold small" text-anchor="middle">main.cpp</text><text x="390" y="50" class="tiny muted" text-anchor="middle">opens or creates the file</text>
+
+  <rect class="l1" x="40" y="96" width="200" height="50" rx="6"/><text x="140" y="118" class="bold small" text-anchor="middle">Repl</text><text x="140" y="135" class="tiny" text-anchor="middle">mkdb_repl · lecture 0.1</text>
+  <rect class="l2" x="300" y="96" width="180" height="50" rx="6" style="stroke-width:2.2"/><text x="390" y="118" class="bold small" text-anchor="middle">disk_commands</text><text x="390" y="135" class="tiny" text-anchor="middle">mkdb_commands · new</text>
+  <rect class="l2" x="540" y="96" width="180" height="50" rx="6" style="stroke-width:2.2"/><text x="630" y="118" class="bold small" text-anchor="middle">hexdump()</text><text x="630" y="135" class="tiny" text-anchor="middle">mkdb_util · new</text>
+
+  <rect class="l4" x="300" y="180" width="180" height="50" rx="6" style="stroke-width:2.2"/><text x="390" y="202" class="bold small" text-anchor="middle">DiskManager</text><text x="390" y="219" class="tiny" text-anchor="middle">mkdb_storage · new</text>
+  <rect class="box" x="40" y="180" width="200" height="50" rx="6"/><text x="140" y="202" class="bold small" text-anchor="middle">Error</text><text x="140" y="219" class="tiny muted" text-anchor="middle">common/error.h · new</text>
+
+  <rect class="l5" x="320" y="256" width="140" height="30" rx="4"/><text x="390" y="276" class="small mono" text-anchor="middle">dev.mkdb</text>
+
+  <path class="line" d="M340,58 L340,76 L140,76 L140,94" marker-end="url(#arr)"/>
+  <line class="line" x1="390" y1="58" x2="390" y2="94" marker-end="url(#arr)"/>
+  <line class="line" x1="300" y1="121" x2="242" y2="121" marker-end="url(#arr)"/>
+  <text x="246" y="112" class="tiny muted">registers</text>
+  <line class="line" x1="480" y1="121" x2="538" y2="121" marker-end="url(#arr)"/>
+  <line class="line" x1="390" y1="146" x2="390" y2="178" marker-end="url(#arr)"/>
+  <line class="line dash" x1="300" y1="205" x2="242" y2="205" marker-end="url(#arr)"/>
+  <text x="250" y="198" class="tiny muted">returns</text>
+  <line class="line" x1="390" y1="230" x2="390" y2="254" marker-end="url(#arr)"/>
+  <text x="400" y="248" class="tiny muted">pread / pwrite / fdatasync</text>
+</svg>
+<figcaption><b>Figure 5.</b> <code>mkdb</code> after this lecture. The REPL from 0.1 is unchanged: the new commands plug into it by registering themselves.</figcaption>
+</figure>
+
+<ul>
+  <li><strong><code>common/error.h</code></strong>: one error type for the whole project (given, header only).</li>
+  <li><strong><code>storage/disk_manager.h</code></strong>: the disk manager (header given; you write the <code>.cpp</code>).</li>
+  <li><strong><code>util/hexdump.h</code></strong>: format bytes like the <code>hexdump -C</code> tool (header given; you write the <code>.cpp</code>).</li>
+  <li><strong><code>commands/disk_commands.h</code></strong>: five new REPL commands (header given; you write the <code>.cpp</code>). These live outside <code>storage/</code> so the storage layer never depends on the REPL.</li>
+  <li><strong><code>main.cpp</code></strong>: <code>mkdb</code> now takes a file name: <code>mkdb dev.mkdb</code> (given).</li>
+</ul>
+
+<h3>4.2 Errors: <code>src/common/error.h</code></h3>
+<p>Disk operations fail for many reasons: the file is missing, the disk is full, the page doesn't exist. Every function that can fail returns <code>std::expected&lt;T, Error&gt;</code>: either the result, or an <code>Error</code> saying what went wrong (section 5.4).</p>
+<div class="code"><div class="code-title">src/common/error.h</div><pre><code>#pragma once
+
+#include &lt;string&gt;
+
+namespace mkdb {
+
+<span class="c">// What kind of failure happened. Tests compare these, not the messages.</span>
+enum class ErrorCode {
+    Io,             <span class="c">// the operating system reported a failure (see sys_errno)</span>
+    NotFound,       <span class="c">// the file does not exist</span>
+    AlreadyExists,  <span class="c">// the file already exists</span>
+    OutOfRange,     <span class="c">// the page id is not allocated</span>
+    Corrupt,        <span class="c">// the file is not a valid mkdb file</span>
+    Poisoned,       <span class="c">// an earlier sync failed; this object refuses to write again</span>
+};
+
+<span class="c">// Every module returns failures as std::expected&lt;T, Error&gt;.</span>
+struct Error {
+    ErrorCode code;
+    std::string message;  <span class="c">// for humans, e.g. "page 9 is not allocated (file has 4 pages)"</span>
+    int sys_errno = 0;    <span class="c">// the errno value when code == ErrorCode::Io, otherwise 0</span>
+};
+
+}  <span class="c">// namespace mkdb</span></code></pre></div>
+
+<h3>4.3 The disk manager: <code>src/storage/disk_manager.h</code></h3>
+<p>The comments are the specification; the tests check exactly what they say.</p>
+<div class="code"><div class="code-title">src/storage/disk_manager.h</div><pre><code>#pragma once
+
+#include "common/error.h"
+
+#include &lt;array&gt;
+#include &lt;cstddef&gt;
+#include &lt;cstdint&gt;
+#include &lt;expected&gt;
+#include &lt;filesystem&gt;
+#include &lt;span&gt;
+
+namespace mkdb {
+
+<span class="c">// Pages are numbered 0, 1, 2, ... Page N lives at byte offset N * kPageSize.</span>
+using PageId = std::uint32_t;
+
+inline constexpr std::size_t kPageSize = 4096;
+
+<span class="c">// Page 0 is the file header. It never holds data, so later modules can use</span>
+<span class="c">// page id 0 to mean "no page".</span>
+inline constexpr PageId kHeaderPageId = 0;
+
+<span class="c">// The header, at the start of page 0 (the rest of page 0 is zeros for now):</span>
+<span class="c">//   bytes 0-3   magic "MKDB"</span>
+<span class="c">//   bytes 4-7   format version (uint32)</span>
+<span class="c">//   bytes 8-11  page size      (uint32)</span>
+<span class="c">// The numbers use the machine's native byte order for now; lecture 0.3 makes</span>
+<span class="c">// the byte order explicit.</span>
+inline constexpr std::array&lt;char, 4&gt; kMagic = {'M', 'K', 'D', 'B'};
+inline constexpr std::uint32_t kFormatVersion = 1;
+
+<span class="c">// One page worth of bytes.</span>
+using Page = std::array&lt;std::byte, kPageSize&gt;;
+
+<span class="c">// Reads and writes fixed-size pages of one database file.</span>
+<span class="c">// Owns the open file: it cannot be copied, only moved. Not thread-safe.</span>
+class DiskManager {
+public:
+    <span class="c">// Create a new database file at `path` containing only the header page,</span>
+    <span class="c">// then make the file and its directory entry durable.</span>
+    <span class="c">// Errors: AlreadyExists if `path` exists; Io for other OS failures.</span>
+    static std::expected&lt;DiskManager, Error&gt; create(const std::filesystem::path&amp; path);
+
+    <span class="c">// Open an existing database file.</span>
+    <span class="c">// Errors: NotFound if `path` doesn't exist; Corrupt if the file size is not</span>
+    <span class="c">// a non-zero multiple of kPageSize, or the magic, version or page size in</span>
+    <span class="c">// the header is wrong; Io for other OS failures.</span>
+    static std::expected&lt;DiskManager, Error&gt; open(const std::filesystem::path&amp; path);
+
+    DiskManager(const DiskManager&amp;) = delete;
+    DiskManager&amp; operator=(const DiskManager&amp;) = delete;
+    <span class="c">// Moving transfers the open file; the moved-from object owns nothing.</span>
+    DiskManager(DiskManager&amp;&amp; other) noexcept;
+    DiskManager&amp; operator=(DiskManager&amp;&amp; other) noexcept;
+    <span class="c">// Closes the file (without syncing).</span>
+    ~DiskManager();
+
+    <span class="c">// Grow the file by one zero-filled page and return its id (1, 2, 3, ...).</span>
+    std::expected&lt;PageId, Error&gt; allocate_page();
+
+    <span class="c">// Copy page `id` into `out`. Errors: OutOfRange if id &gt;= page_count(); Io.</span>
+    std::expected&lt;void, Error&gt; read_page(PageId id, std::span&lt;std::byte, kPageSize&gt; out) const;
+
+    <span class="c">// Overwrite page `id` with `data`. Only allocate_page() grows the file.</span>
+    <span class="c">// Errors: OutOfRange if id &gt;= page_count(); Poisoned; Io.</span>
+    std::expected&lt;void, Error&gt; write_page(PageId id, std::span&lt;const std::byte, kPageSize&gt; data);
+
+    <span class="c">// When this returns success, every earlier successful write_page() and</span>
+    <span class="c">// allocate_page() is durable: it survives a crash or power cut.</span>
+    <span class="c">// If the OS reports a failure, the DiskManager becomes poisoned: this and</span>
+    <span class="c">// every later write_page(), allocate_page() and sync() return Poisoned.</span>
+    std::expected&lt;void, Error&gt; sync();
+
+    PageId page_count() const noexcept { return page_count_; }
+    const std::filesystem::path&amp; path() const noexcept { return path_; }
+
+private:
+    DiskManager(int fd, std::filesystem::path path, PageId page_count);
+
+    int fd_ = -1;  <span class="c">// -1 means "owns no file"</span>
+    std::filesystem::path path_;
+    PageId page_count_ = 0;
+    bool poisoned_ = false;
+};
+
+}  <span class="c">// namespace mkdb</span></code></pre></div>
+
+<h3>4.4 <code>src/util/hexdump.h</code></h3>
+<div class="code"><div class="code-title">src/util/hexdump.h</div><pre><code>#pragma once
+
+#include &lt;cstddef&gt;
+#include &lt;cstdint&gt;
+#include &lt;span&gt;
+#include &lt;string&gt;
+
+namespace mkdb {
+
+<span class="c">// Format bytes like `hexdump -C`, 16 bytes per line:</span>
+<span class="c">//</span>
+<span class="c">//   00001000  4d 4b 44 42 01 00 00 00  00 10 00 00 00 00 00 00  |MKDB............|</span>
+<span class="c">//</span>
+<span class="c">//   - the offset (base_offset + position) as 8 lowercase hex digits, then 2 spaces;</span>
+<span class="c">//   - 16 bytes as "xx " each, with one extra space after the 8th byte;</span>
+<span class="c">//     on a short last line, each missing byte is 3 spaces;</span>
+<span class="c">//   - one space, then the bytes as text between | |: bytes 0x20-0x7e as</span>
+<span class="c">//     themselves, anything else as '.'.</span>
+<span class="c">// A line whose 16 bytes equal the line before it is skipped; one "*" line</span>
+<span class="c">// marks each run of skipped lines. The last line is always printed.</span>
+<span class="c">// Every line, including "*", ends with '\n'. No bytes -&gt; empty string.</span>
+std::string hexdump(std::span&lt;const std::byte&gt; bytes, std::uint64_t base_offset = 0);
+
+}  <span class="c">// namespace mkdb</span></code></pre></div>
+
+<h3>4.5 <code>src/commands/disk_commands.h</code></h3>
+<div class="code"><div class="code-title">src/commands/disk_commands.h</div><pre><code>#pragma once
+
+#include "repl/repl.h"
+#include "storage/disk_manager.h"
+
+namespace mkdb {
+
+<span class="c">// Adds the storage dot-commands to `repl`. `disk` must outlive `repl`.</span>
+<span class="c">//</span>
+<span class="c">//   .dbinfo             "file: &lt;path&gt;\npage size: 4096\npages: &lt;n&gt;\n"</span>
+<span class="c">//   .alloc              allocate a page  -&gt; "allocated page &lt;id&gt;\n"</span>
+<span class="c">//   .write &lt;id&gt; &lt;text&gt;  put &lt;text&gt; (the remaining words joined by single</span>
+<span class="c">//                       spaces) at the start of page &lt;id&gt;, rest zero</span>
+<span class="c">//                       -&gt; "wrote &lt;k&gt; bytes to page &lt;id&gt;\n"</span>
+<span class="c">//                       page 0 is refused: "Error: page 0 is the file header\n"</span>
+<span class="c">//   .sync               -&gt; "synced\n"</span>
+<span class="c">//   .hexdump &lt;id&gt;       the page as hexdump(), offsets counted from the file start</span>
+<span class="c">//</span>
+<span class="c">// A missing or non-numeric &lt;id&gt; prints "Error: usage: &lt;the line above&gt;\n",</span>
+<span class="c">// e.g. "Error: usage: .hexdump &lt;id&gt;\n". Text longer than a page prints</span>
+<span class="c">// "Error: text does not fit in a page\n". A DiskManager failure prints</span>
+<span class="c">// "Error: " followed by its message and "\n". All commands return Continue.</span>
+void register_disk_commands(Repl&amp; repl, DiskManager&amp; disk);
+
+}  <span class="c">// namespace mkdb</span></code></pre></div>
+
+<!-- ====================================================== 5 -->
+<h2 id="cpp"><span class="num">5</span>C++ corner</h2>
+
+<h3>5.1 RAII: an object that owns a resource</h3>
+<p>An open file descriptor is a <strong>resource</strong>: something you must give back (<code>close</code>) exactly once. Forget, and you leak it; do it twice, and you might close a file someone else just opened with the same number.</p>
+<p><strong>RAII</strong> (Resource Acquisition Is Initialization; the name is famously bad) means: tie the resource to an object. The object gets the resource when it's built, and its <strong>destructor</strong> gives it back. C++ runs destructors automatically when an object goes out of scope, including on early <code>return</code>. Write <code>close</code> once, in <code>~DiskManager()</code>, and you can never forget it again.</p>
+
+<div class="callout tip">
+  <span class="label">RAII pays off in <code>create()</code></span>
+  <p>Wrap the fd in a <code>DiskManager</code> <em>right after</em> <code>::open</code> succeeds, before writing the header. If writing the header then fails and you <code>return</code> the error, the half-built object's destructor closes the file for you. No cleanup code on any error path.</p>
+</div>
+
+<h3>5.2 Move-only types: the rule of five</h3>
+<p>What should copying a <code>DiskManager</code> mean? Two objects with the same fd would each <code>close</code> it: a double close. So copying is forbidden (<code>= delete</code>, as with <code>Repl</code> in 0.1). But we still want to <em>move</em> one: return it from <code>create()</code>, store it in a <code>std::optional</code>. Moving hands the fd over and leaves the source owning nothing.</p>
+
+<figure class="diagram">
+<svg viewBox="0 0 760 170" role="img" aria-label="Moving a DiskManager transfers the file descriptor">
+  <text x="20" y="18" class="small bold">before</text>
+  <rect class="l2" x="20" y="30" width="150" height="44" rx="6"/><text x="36" y="50" class="small bold">a</text><text x="36" y="66" class="mono tiny">fd_ = 3</text>
+  <line class="line" x1="170" y1="52" x2="228" y2="52" marker-end="url(#arr)"/>
+  <rect class="l5" x="230" y="36" width="110" height="32" rx="4"/><text x="285" y="57" class="small mono" text-anchor="middle">test.mkdb</text>
+
+  <text x="400" y="18" class="small bold">after <tspan class="mono">DiskManager b = std::move(a);</tspan></text>
+  <rect class="box faded" x="400" y="30" width="200" height="44" rx="6"/><text x="416" y="50" class="small bold faded">a</text><text x="416" y="66" class="mono tiny faded">fd_ = -1  (owns nothing)</text>
+  <rect class="l2" x="400" y="90" width="150" height="44" rx="6"/><text x="416" y="110" class="small bold">b</text><text x="416" y="126" class="mono tiny">fd_ = 3</text>
+  <line class="line" x1="550" y1="112" x2="608" y2="112" marker-end="url(#arr)"/>
+  <rect class="l5" x="610" y="96" width="110" height="32" rx="4"/><text x="665" y="117" class="small mono" text-anchor="middle">test.mkdb</text>
+  <text x="20" y="120" class="small">Destructors run for both. <tspan class="bold">b</tspan> closes fd 3;</text>
+  <text x="20" y="138" class="small"><tspan class="bold">a</tspan> sees -1 and does nothing.</text>
+  <text x="20" y="156" class="small">The file is closed exactly once.</text>
+</svg>
+<figcaption><b>Figure 6.</b> A move steals the resource and leaves the source empty but safe to destroy.</figcaption>
+</figure>
+
+<p>The <strong>rule of five</strong>: if a class manages a resource, decide all five of these together. Our choices:</p>
+<div class="code"><pre><code>~DiskManager();                                       <span class="c">// close fd_ if it isn't -1</span>
+DiskManager(const DiskManager&amp;) = delete;             <span class="c">// no copying</span>
+DiskManager&amp; operator=(const DiskManager&amp;) = delete;  <span class="c">// no copy-assigning</span>
+DiskManager(DiskManager&amp;&amp; other) noexcept;            <span class="c">// move: take other's fd, set other's to -1</span>
+DiskManager&amp; operator=(DiskManager&amp;&amp; other) noexcept; <span class="c">// close my fd first, then take other's</span></code></pre></div>
+<ul>
+  <li><code>DiskManager&amp;&amp;</code> is an <strong>rvalue reference</strong>: "a reference to an object we're allowed to gut". <code>std::move(x)</code> doesn't move anything itself; it just says "treat <code>x</code> as movable".</li>
+  <li><code>std::exchange(other.fd_, -1)</code> returns the old value and stores -1 in one step. It's perfect for moves: <code>fd_(std::exchange(other.fd_, -1))</code>.</li>
+  <li>In move <em>assignment</em>, guard against <code>a = std::move(a)</code> with <code>if (this != &amp;other)</code>, or you'd close your own fd.</li>
+  <li><code>noexcept</code> promises the move never throws. Standard containers only use your move (instead of copying) when it's <code>noexcept</code>.</li>
+</ul>
+
+<h3>5.3 Constructors can't fail politely: static factories</h3>
+<p>A constructor can't return an error; it can only throw. So the constructor is <code>private</code> and does nothing that can fail. The public way in is a <strong>static member function</strong> (a function on the class, not on an object) that does the risky work and returns <code>std::expected</code>:</p>
+<div class="code"><pre><code>auto disk = mkdb::DiskManager::create("dev.mkdb");   <span class="c">// no object needed to call it</span></code></pre></div>
+<p>Being a member, <code>create()</code> may call the private constructor. Nothing else can.</p>
+
+<h3>5.4 <code>std::expected&lt;T, E&gt;</code></h3>
+<p>Holds <em>either</em> a <code>T</code> (success) <em>or</em> an <code>E</code> (failure). New in C++23.</p>
+<div class="code"><pre><code><span class="c">// Returning</span>
+return page_count_;                                     <span class="c">// success: a T converts automatically</span>
+return std::unexpected(Error{ErrorCode::OutOfRange, "page 9 is not allocated"});
+return {};                                              <span class="c">// success, for std::expected&lt;void, Error&gt;</span>
+
+<span class="c">// Checking</span>
+auto id = disk.allocate_page();
+if (!id) {                                              <span class="c">// or: if (!id.has_value())</span>
+    std::cerr &lt;&lt; id.error().message;
+    return std::unexpected(id.error());                 <span class="c">// pass the error up</span>
+}
+PageId page = *id;                                      <span class="c">// the value (only after checking!)</span>
+disk-&gt;page_count();                                     <span class="c">// -&gt; reaches into the value, like a pointer</span></code></pre></div>
+<div class="callout pitfall">
+  <span class="label">Pitfall</span>
+  <p><code>*result</code> on a failed <code>expected</code> is undefined behavior: no error, just garbage. Always check first. <code>result.value()</code> checks for you and throws if it's an error; the tests use it where failure would be a bug anyway.</p>
+</div>
+
+<h3>5.5 Calling the operating system from C++</h3>
+<p><code>open</code>, <code>pread</code> and friends are C functions from POSIX, the Unix standard. They live in the global namespace and come from C headers:</p>
+<div class="code"><pre><code>#include &lt;fcntl.h&gt;      <span class="c">// ::open, O_RDWR, O_CREAT, O_EXCL, O_CLOEXEC, O_DIRECTORY</span>
+#include &lt;sys/stat.h&gt;   <span class="c">// ::fstat, struct stat</span>
+#include &lt;unistd.h&gt;     <span class="c">// ::pread, ::pwrite, ::fdatasync, ::fsync, ::close</span>
+#include &lt;cerrno&gt;       <span class="c">// errno, EINTR, EEXIST, ENOENT</span>
+#include &lt;cstring&gt;      <span class="c">// std::strerror(errno): "No such file or directory"</span>
+
+int fd = ::open(path.c_str(), O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+if (fd &lt; 0 &amp;&amp; errno == EEXIST) { <span class="c">/* AlreadyExists */</span> }</code></pre></div>
+<ul>
+  <li>The leading <code>::</code> means "the global one". <code>DiskManager</code> has its own <code>open</code>, so inside the class a bare <code>open(...)</code> would call <em>ours</em>. <code>::open</code> calls the OS.</li>
+  <li><code>path.c_str()</code> gives the C-style string these functions want.</li>
+  <li><code>errno</code> is only meaningful right after a call fails, and the <em>next</em> call may overwrite it. Copy it into a local variable at once if you'll do anything else first (such as <code>::close</code>).</li>
+  <li>The flags are bits, combined with <code>|</code>. <code>O_EXCL</code> makes create fail if the file exists, which is how we get <code>AlreadyExists</code> without a race. <code>O_CLOEXEC</code> keeps the fd from leaking into programs we might launch.</li>
+  <li><code>0644</code> is octal: the owner can read and write; everyone else can read.</li>
+</ul>
+
+<h3>5.6 Bytes: <code>std::byte</code>, <code>std::array</code>, <code>std::span</code></h3>
+<ul>
+  <li><strong><code>std::byte</code></strong> is "8 raw bits": no arithmetic, no accidental printing as a character. Convert explicitly: <code>std::to_integer&lt;unsigned&gt;(b)</code>, <code>static_cast&lt;std::byte&gt;(65)</code>.</li>
+  <li><strong><code>Page</code></strong> is <code>std::array&lt;std::byte, 4096&gt;</code>: a fixed-size array that knows its size and can be compared with <code>==</code>. <code>Page p{};</code> fills it with zeros; plain <code>Page p;</code> leaves garbage.</li>
+  <li><strong><code>std::span&lt;std::byte, kPageSize&gt;</code></strong> is a view of exactly 4096 bytes owned by someone else, like <code>string_view</code> for bytes. Because the size is part of the type, you can't pass a 100-byte buffer by mistake: it won't compile. A <code>Page</code> converts to it automatically. <code>span.data()</code> gives the pointer that <code>pread</code> wants.</li>
+  <li><strong>Header fields:</strong> to put a <code>std::uint32_t</code> into bytes 4–7, copy it: <code>std::memcpy(page.data() + 4, &amp;version, 4);</code>. Don't cast the pointer (<code>*(uint32_t*)(p + 4) = v</code>): that breaks C++'s rules about types and alignment, and UBSan will complain. Lecture 0.3 builds proper helpers for this.</li>
+</ul>
+
+<h3>5.7 Text: <code>std::format</code>, <code>std::from_chars</code>, <code>std::optional</code></h3>
+<div class="code"><pre><code>#include &lt;format&gt;
+std::format("{:08x}  ", 4096);      <span class="c">// "00001000  "  (hex, 8 wide, zero-padded)</span>
+std::format("{:02x} ", 0x4d);       <span class="c">// "4d "</span>
+std::format("page {} of {}", 3, 7); <span class="c">// "page 3 of 7"</span>
+
+#include &lt;charconv&gt;
+PageId id{};
+auto [end, ec] = std::from_chars(s.data(), s.data() + s.size(), id);
+bool ok = ec == std::errc{} &amp;&amp; end == s.data() + s.size();  <span class="c">// "12" ok; "12x", "", "-1" not</span>
+
+#include &lt;optional&gt;
+std::optional&lt;PageId&gt; parse_id(const std::string&amp; s);   <span class="c">// "a PageId, or nothing"</span></code></pre></div>
+<p><code>std::from_chars</code> is the strict way to parse numbers: no exceptions, no locale, and you can tell whether it consumed the whole string. <code>std::optional&lt;T&gt;</code> is <code>expected</code>'s little sibling: a value or nothing, with no reason attached.</p>
+
+<h3>5.8 Test fixtures</h3>
+<p>The new tests use <code>TEST_F</code>: a <strong>fixture</strong> is a class whose members every test in the group gets fresh. <code>DiskManagerTest</code> holds a <code>TempDir</code>, a small RAII class (given, in <code>tests/temp_dir.h</code>) that creates an empty directory and deletes it when the test ends. Members are destroyed in reverse order of declaration. That's why <code>DiskCommandsTest</code> declares <code>disk</code> <em>before</em> <code>repl</code>: the REPL's commands point at the disk, so the REPL must go first.</p>
+
+<!-- ====================================================== 6 -->
+<h2 id="hands-on"><span class="num">6</span>Hands-on</h2>
+
+<h3>Step 1: build changes (given)</h3>
+<p>In the <code>Makefile</code>, add the <code>DB</code> line and pass it to <code>mkdb</code> in the <code>run</code> rule (the indented line starts with a Tab):</p>
+<div class="code"><div class="code-title">Makefile (changed lines)</div><pre><code>PRESET ?= debug
+DB ?= dev.mkdb          <span class="c"># the database file `make run` opens</span>
+
+<span class="c"># ...</span>
+
+run: build
+	./build/$(PRESET)/src/mkdb $(DB)</code></pre></div>
+<p>Add to <code>.gitignore</code>:</p>
+<div class="code"><div class="code-title">.gitignore (add)</div><pre><code><span class="c"># Database files made while trying things out</span>
+*.mkdb</code></pre></div>
+<p>Replace <code>src/CMakeLists.txt</code> and <code>tests/CMakeLists.txt</code>:</p>
+<div class="code"><div class="code-title">src/CMakeLists.txt</div><pre><code><span class="c"># One library per module. PUBLIC include dir: code that links a module can</span>
+<span class="c"># #include "&lt;module&gt;/&lt;file&gt;.h".</span>
+add_library(mkdb_repl repl/repl.cpp)
+target_include_directories(mkdb_repl PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+
+add_library(mkdb_storage storage/disk_manager.cpp)
+target_include_directories(mkdb_storage PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+
+add_library(mkdb_util util/hexdump.cpp)
+target_include_directories(mkdb_util PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+
+<span class="c"># The glue between the REPL and the modules.</span>
+add_library(mkdb_commands commands/disk_commands.cpp)
+target_link_libraries(mkdb_commands PUBLIC mkdb_repl mkdb_storage mkdb_util)
+
+<span class="c"># The mkdb program.</span>
+add_executable(mkdb main.cpp)
+target_link_libraries(mkdb PRIVATE mkdb_commands)</code></pre></div>
+<div class="code"><div class="code-title">tests/CMakeLists.txt</div><pre><code>include(GoogleTest)
+add_executable(mkdb_tests
+  repl_test.cpp
+  disk_manager_test.cpp
+  hexdump_test.cpp
+  disk_commands_test.cpp
+)
+target_link_libraries(mkdb_tests PRIVATE mkdb_commands GTest::gtest_main)
+gtest_discover_tests(mkdb_tests)</code></pre></div>
+
+<h3>Step 2: headers, program and tests (given)</h3>
+<p>Create the four headers from section 4. Replace <code>src/main.cpp</code>:</p>
+<div class="code"><div class="code-title">src/main.cpp</div><pre><code>#include "commands/disk_commands.h"
+#include "repl/repl.h"
+#include "storage/disk_manager.h"
+
+#include &lt;filesystem&gt;
+#include &lt;iostream&gt;
+#include &lt;print&gt;
+
+int main(int argc, char* argv[]) {
+    if (argc != 2) {
+        std::println(std::cerr, "usage: mkdb &lt;database-file&gt;");
+        return 1;
+    }
+    const std::filesystem::path path = argv[1];
+
+    <span class="c">// Open the file if it exists, create it otherwise.</span>
+    auto disk = std::filesystem::exists(path) ? mkdb::DiskManager::open(path)
+                                              : mkdb::DiskManager::create(path);
+    if (!disk) {
+        std::println(std::cerr, "mkdb: {}: {}", path.string(), disk.error().message);
+        return 1;
+    }
+
+    mkdb::Repl repl;
+    mkdb::register_disk_commands(repl, *disk);
+    repl.run(std::cin, std::cout);
+
+    <span class="c">// Make everything durable before leaving.</span>
+    if (auto synced = disk-&gt;sync(); !synced) {
+        std::println(std::cerr, "mkdb: sync failed: {}", synced.error().message);
+        return 1;
+    }
+    return 0;
+}</code></pre></div>
+<p>The tests: a helper, then one file per module.</p>
+<div class="code"><div class="code-title">tests/temp_dir.h</div><pre><code>#pragma once
+
+#include &lt;gtest/gtest.h&gt;
+#include &lt;unistd.h&gt;
+
+#include &lt;filesystem&gt;
+#include &lt;string&gt;
+#include &lt;system_error&gt;
+
+namespace mkdb::test {
+
+<span class="c">// A fresh, empty directory for one test. It is deleted when the TempDir is.</span>
+class TempDir {
+public:
+    TempDir() {
+        const auto* info = ::testing::UnitTest::GetInstance()-&gt;current_test_info();
+        path_ = std::filesystem::temp_directory_path() /
+                ("mkdb_" + std::string(info-&gt;test_suite_name()) + "_" + info-&gt;name() + "_" +
+                 std::to_string(::getpid()));
+        std::filesystem::remove_all(path_);
+        std::filesystem::create_directories(path_);
+    }
+    ~TempDir() {
+        std::error_code ignored;
+        std::filesystem::remove_all(path_, ignored);
+    }
+    TempDir(const TempDir&amp;) = delete;
+    TempDir&amp; operator=(const TempDir&amp;) = delete;
+
+    const std::filesystem::path&amp; path() const { return path_; }
+
+private:
+    std::filesystem::path path_;
+};
+
+}  <span class="c">// namespace mkdb::test</span></code></pre></div>
+<div class="code"><div class="code-title">tests/hexdump_test.cpp</div><pre><code>#include "util/hexdump.h"
+
+#include &lt;gtest/gtest.h&gt;
+
+#include &lt;string&gt;
+#include &lt;vector&gt;
+
+using mkdb::hexdump;
+
+namespace {
+
+std::vector&lt;std::byte&gt; bytes_of(const std::string&amp; text) {
+    std::vector&lt;std::byte&gt; out;
+    for (char c : text) out.push_back(static_cast&lt;std::byte&gt;(c));
+    return out;
+}
+
+}  <span class="c">// namespace</span>
+
+TEST(Hexdump, NoBytesGivesEmptyString) {
+    EXPECT_EQ(hexdump({}), "");
+}
+
+TEST(Hexdump, OneFullLine) {
+    auto bytes = bytes_of("MKDB");
+    bytes.resize(16);  <span class="c">// pad with zero bytes</span>
+    EXPECT_EQ(hexdump(bytes),
+              "00000000  4d 4b 44 42 00 00 00 00  00 00 00 00 00 00 00 00  |MKDB............|\n");
+}
+
+TEST(Hexdump, ShortLastLineIsPadded) {
+    EXPECT_EQ(hexdump(bytes_of("Hello, page 1!!!" "ab")),
+              "00000000  48 65 6c 6c 6f 2c 20 70  61 67 65 20 31 21 21 21  |Hello, page 1!!!|\n"
+              "00000010  61 62                                             |ab|\n");
+}
+
+TEST(Hexdump, BaseOffsetIsAdded) {
+    auto bytes = bytes_of("0123456789abcdef");
+    EXPECT_EQ(hexdump(bytes, 0x1000),
+              "00001000  30 31 32 33 34 35 36 37  38 39 61 62 63 64 65 66  |0123456789abcdef|\n");
+}
+
+TEST(Hexdump, NonPrintableBytesShowAsDots) {
+    std::vector&lt;std::byte&gt; bytes = {std::byte{0x00}, std::byte{0x1f}, std::byte{0x20},
+                                    std::byte{0x7e}, std::byte{0x7f}, std::byte{0xff}};
+    EXPECT_EQ(hexdump(bytes),
+              "00000000  00 1f 20 7e 7f ff                                 |.. ~..|\n");
+}
+
+TEST(Hexdump, RepeatedLinesCollapseToAStar) {
+    std::vector&lt;std::byte&gt; bytes(64);  <span class="c">// four lines of zeros</span>
+    EXPECT_EQ(hexdump(bytes, 0x2000),
+              "00002000  00 00 00 00 00 00 00 00  00 00 00 00 00 00 00 00  |................|\n"
+              "*\n"
+              "00002030  00 00 00 00 00 00 00 00  00 00 00 00 00 00 00 00  |................|\n");
+}
+
+TEST(Hexdump, EachRunGetsItsOwnStar) {
+    std::vector&lt;std::byte&gt; bytes(16 * 6);  <span class="c">// lines: Z Z A Z Z Z  (Z = zeros)</span>
+    for (std::size_t i = 32; i &lt; 48; ++i) bytes[i] = std::byte{'A'};
+    EXPECT_EQ(hexdump(bytes),
+              "00000000  00 00 00 00 00 00 00 00  00 00 00 00 00 00 00 00  |................|\n"
+              "*\n"
+              "00000020  41 41 41 41 41 41 41 41  41 41 41 41 41 41 41 41  |AAAAAAAAAAAAAAAA|\n"
+              "00000030  00 00 00 00 00 00 00 00  00 00 00 00 00 00 00 00  |................|\n"
+              "*\n"
+              "00000050  00 00 00 00 00 00 00 00  00 00 00 00 00 00 00 00  |................|\n");
+}</code></pre></div>
+<div class="code"><div class="code-title">tests/disk_manager_test.cpp</div><pre><code>#include "storage/disk_manager.h"
+#include "temp_dir.h"
+
+#include &lt;gtest/gtest.h&gt;
+
+#include &lt;filesystem&gt;
+#include &lt;fstream&gt;
+#include &lt;utility&gt;
+
+using mkdb::DiskManager;
+using mkdb::ErrorCode;
+using mkdb::kPageSize;
+using mkdb::Page;
+using mkdb::PageId;
+
+namespace {
+
+<span class="c">// A page whose bytes depend on its id, so pages are easy to tell apart.</span>
+Page pattern(PageId id) {
+    Page page;
+    for (std::size_t i = 0; i &lt; kPageSize; ++i) {
+        page[i] = static_cast&lt;std::byte&gt;((id * 31 + i) &amp; 0xFF);
+    }
+    return page;
+}
+
+Page zeros() { return Page{}; }  <span class="c">// {} fills a std::array with zeros</span>
+
+class DiskManagerTest : public ::testing::Test {
+protected:
+    mkdb::test::TempDir dir;
+    std::filesystem::path file = dir.path() / "test.mkdb";
+};
+
+}  <span class="c">// namespace</span>
+
+TEST_F(DiskManagerTest, CreateWritesOnlyTheHeaderPage) {
+    auto disk = DiskManager::create(file);
+    ASSERT_TRUE(disk.has_value()) &lt;&lt; disk.error().message;
+    EXPECT_EQ(disk-&gt;page_count(), 1u);
+    EXPECT_EQ(disk-&gt;path(), file);
+    EXPECT_EQ(std::filesystem::file_size(file), kPageSize);
+
+    std::ifstream in(file, std::ios::binary);
+    char magic[4] = {};
+    in.read(magic, 4);
+    EXPECT_EQ(std::string(magic, 4), "MKDB");
+}
+
+TEST_F(DiskManagerTest, CreateFailsIfTheFileExists) {
+    ASSERT_TRUE(DiskManager::create(file).has_value());
+    auto again = DiskManager::create(file);
+    ASSERT_FALSE(again.has_value());
+    EXPECT_EQ(again.error().code, ErrorCode::AlreadyExists);
+}
+
+TEST_F(DiskManagerTest, OpenFailsIfTheFileIsMissing) {
+    auto disk = DiskManager::open(file);
+    ASSERT_FALSE(disk.has_value());
+    EXPECT_EQ(disk.error().code, ErrorCode::NotFound);
+}
+
+TEST_F(DiskManagerTest, AllocateGivesSequentialIds) {
+    auto disk = DiskManager::create(file);
+    ASSERT_TRUE(disk.has_value());
+    EXPECT_EQ(disk-&gt;allocate_page().value(), 1u);
+    EXPECT_EQ(disk-&gt;allocate_page().value(), 2u);
+    EXPECT_EQ(disk-&gt;allocate_page().value(), 3u);
+    EXPECT_EQ(disk-&gt;page_count(), 4u);
+    EXPECT_EQ(std::filesystem::file_size(file), 4 * kPageSize);
+}
+
+TEST_F(DiskManagerTest, NewPageIsAllZeros) {
+    auto disk = DiskManager::create(file);
+    ASSERT_TRUE(disk.has_value());
+    const PageId id = disk-&gt;allocate_page().value();
+    Page page = pattern(99);  <span class="c">// start with junk, so we know read_page overwrote it</span>
+    ASSERT_TRUE(disk-&gt;read_page(id, page).has_value());
+    EXPECT_EQ(page, zeros());
+}
+
+TEST_F(DiskManagerTest, WriteThenReadGivesTheSameBytes) {
+    auto disk = DiskManager::create(file);
+    ASSERT_TRUE(disk.has_value());
+    const PageId id = disk-&gt;allocate_page().value();
+    ASSERT_TRUE(disk-&gt;write_page(id, pattern(id)).has_value());
+    Page page;
+    ASSERT_TRUE(disk-&gt;read_page(id, page).has_value());
+    EXPECT_EQ(page, pattern(id));
+}
+
+TEST_F(DiskManagerTest, WritingOnePageLeavesTheOthersAlone) {
+    auto disk = DiskManager::create(file);
+    ASSERT_TRUE(disk.has_value());
+    for (int i = 0; i &lt; 3; ++i) ASSERT_TRUE(disk-&gt;allocate_page().has_value());
+    ASSERT_TRUE(disk-&gt;write_page(1, pattern(1)).has_value());
+    ASSERT_TRUE(disk-&gt;write_page(3, pattern(3)).has_value());
+    ASSERT_TRUE(disk-&gt;write_page(2, pattern(2)).has_value());
+    Page page;
+    for (PageId id = 1; id &lt;= 3; ++id) {
+        ASSERT_TRUE(disk-&gt;read_page(id, page).has_value());
+        EXPECT_EQ(page, pattern(id)) &lt;&lt; "page " &lt;&lt; id;
+    }
+}
+
+TEST_F(DiskManagerTest, DataSurvivesCloseAndReopen) {
+    {
+        auto disk = DiskManager::create(file);
+        ASSERT_TRUE(disk.has_value());
+        for (PageId id = 1; id &lt;= 5; ++id) {
+            ASSERT_EQ(disk-&gt;allocate_page().value(), id);
+            ASSERT_TRUE(disk-&gt;write_page(id, pattern(id)).has_value());
+        }
+        ASSERT_TRUE(disk-&gt;sync().has_value());
+    }  <span class="c">// disk is destroyed here, closing the file</span>
+
+    auto disk = DiskManager::open(file);
+    ASSERT_TRUE(disk.has_value()) &lt;&lt; disk.error().message;
+    EXPECT_EQ(disk-&gt;page_count(), 6u);
+    Page page;
+    for (PageId id = 1; id &lt;= 5; ++id) {
+        ASSERT_TRUE(disk-&gt;read_page(id, page).has_value());
+        EXPECT_EQ(page, pattern(id)) &lt;&lt; "page " &lt;&lt; id;
+    }
+}
+
+TEST_F(DiskManagerTest, ReadingOrWritingAnUnallocatedPageFails) {
+    auto disk = DiskManager::create(file);
+    ASSERT_TRUE(disk.has_value());
+    Page page;
+    auto read = disk-&gt;read_page(1, page);
+    ASSERT_FALSE(read.has_value());
+    EXPECT_EQ(read.error().code, ErrorCode::OutOfRange);
+
+    auto write = disk-&gt;write_page(1, pattern(1));
+    ASSERT_FALSE(write.has_value());
+    EXPECT_EQ(write.error().code, ErrorCode::OutOfRange);
+    EXPECT_EQ(std::filesystem::file_size(file), kPageSize);  <span class="c">// the file did not grow</span>
+}
+
+TEST_F(DiskManagerTest, OpenRejectsWrongMagic) {
+    ASSERT_TRUE(DiskManager::create(file).has_value());
+    {
+        std::fstream f(file, std::ios::in | std::ios::out | std::ios::binary);
+        f.write("XXXX", 4);
+    }
+    auto disk = DiskManager::open(file);
+    ASSERT_FALSE(disk.has_value());
+    EXPECT_EQ(disk.error().code, ErrorCode::Corrupt);
+}
+
+TEST_F(DiskManagerTest, OpenRejectsASizeThatIsNotWholePages) {
+    ASSERT_TRUE(DiskManager::create(file).has_value());
+    {
+        std::ofstream f(file, std::ios::binary | std::ios::app);
+        f.put('!');  <span class="c">// 4097 bytes now</span>
+    }
+    auto disk = DiskManager::open(file);
+    ASSERT_FALSE(disk.has_value());
+    EXPECT_EQ(disk.error().code, ErrorCode::Corrupt);
+}
+
+TEST_F(DiskManagerTest, OpenRejectsAnEmptyFile) {
+    { std::ofstream f(file); }  <span class="c">// creates a 0-byte file</span>
+    auto disk = DiskManager::open(file);
+    ASSERT_FALSE(disk.has_value());
+    EXPECT_EQ(disk.error().code, ErrorCode::Corrupt);
+}
+
+TEST_F(DiskManagerTest, MovingTransfersTheFile) {
+    auto created = DiskManager::create(file);
+    ASSERT_TRUE(created.has_value());
+
+    DiskManager disk = std::move(*created);  <span class="c">// move constructor</span>
+    EXPECT_EQ(disk.allocate_page().value(), 1u);
+
+    auto other_file = dir.path() / "other.mkdb";
+    auto other = DiskManager::create(other_file);
+    ASSERT_TRUE(other.has_value());
+    disk = std::move(*other);  <span class="c">// move assignment: closes test.mkdb, takes other.mkdb</span>
+    EXPECT_EQ(disk.path(), other_file);
+    EXPECT_EQ(disk.page_count(), 1u);
+    EXPECT_EQ(disk.allocate_page().value(), 1u);
+    <span class="c">// `created` and `other` now own nothing; destroying them must not close</span>
+    <span class="c">// the file `disk` uses. The sanitizers and the next line would notice.</span>
+    EXPECT_TRUE(disk.sync().has_value());
+}</code></pre></div>
+<div class="code"><div class="code-title">tests/disk_commands_test.cpp</div><pre><code>#include "commands/disk_commands.h"
+#include "temp_dir.h"
+
+#include &lt;gtest/gtest.h&gt;
+
+#include &lt;optional&gt;
+#include &lt;sstream&gt;
+#include &lt;string&gt;
+
+using mkdb::Action;
+using mkdb::DiskManager;
+using mkdb::Repl;
+
+namespace {
+
+class DiskCommandsTest : public ::testing::Test {
+protected:
+    void SetUp() override {
+        auto created = DiskManager::create(dir.path() / "test.mkdb");
+        ASSERT_TRUE(created.has_value());
+        disk.emplace(std::move(*created));
+        mkdb::register_disk_commands(repl, *disk);
+    }
+
+    <span class="c">// Run one line and return what it printed.</span>
+    std::string run(const std::string&amp; line) {
+        std::ostringstream out;
+        EXPECT_EQ(repl.handle_line(line, out), Action::Continue);
+        return out.str();
+    }
+
+    mkdb::test::TempDir dir;
+    std::optional&lt;DiskManager&gt; disk;  <span class="c">// optional: created in SetUp</span>
+    Repl repl;
+};
+
+}  <span class="c">// namespace</span>
+
+TEST_F(DiskCommandsTest, DbInfo) {
+    EXPECT_EQ(run(".dbinfo"),
+              "file: " + (dir.path() / "test.mkdb").string() + "\npage size: 4096\npages: 1\n");
+}
+
+TEST_F(DiskCommandsTest, AllocPrintsTheNewId) {
+    EXPECT_EQ(run(".alloc"), "allocated page 1\n");
+    EXPECT_EQ(run(".alloc"), "allocated page 2\n");
+    EXPECT_EQ(disk-&gt;page_count(), 3u);
+}
+
+TEST_F(DiskCommandsTest, WriteThenHexdump) {
+    run(".alloc");
+    EXPECT_EQ(run(".write 1 hi   there"), "wrote 8 bytes to page 1\n");
+    EXPECT_EQ(run(".hexdump 1"),
+              "00001000  68 69 20 74 68 65 72 65  00 00 00 00 00 00 00 00  |hi there........|\n"
+              "00001010  00 00 00 00 00 00 00 00  00 00 00 00 00 00 00 00  |................|\n"
+              "*\n"
+              "00001ff0  00 00 00 00 00 00 00 00  00 00 00 00 00 00 00 00  |................|\n");
+}
+
+TEST_F(DiskCommandsTest, HexdumpOfTheHeaderShowsTheMagic) {
+    const std::string out = run(".hexdump 0");
+    EXPECT_TRUE(out.starts_with(
+        "00000000  4d 4b 44 42 01 00 00 00  00 10 00 00 00 00 00 00  |MKDB............|\n"))
+        &lt;&lt; out;
+}
+
+TEST_F(DiskCommandsTest, SyncSaysSynced) {
+    EXPECT_EQ(run(".sync"), "synced\n");
+}
+
+TEST_F(DiskCommandsTest, WriteRefusesTheHeaderPage) {
+    EXPECT_EQ(run(".write 0 oops"), "Error: page 0 is the file header\n");
+}
+
+TEST_F(DiskCommandsTest, BadArgumentsPrintUsage) {
+    EXPECT_EQ(run(".hexdump"), "Error: usage: .hexdump &lt;id&gt;\n");
+    EXPECT_EQ(run(".hexdump abc"), "Error: usage: .hexdump &lt;id&gt;\n");
+    EXPECT_EQ(run(".write 1"), "Error: usage: .write &lt;id&gt; &lt;text&gt;\n");
+    EXPECT_EQ(run(".write x hello"), "Error: usage: .write &lt;id&gt; &lt;text&gt;\n");
+}
+
+TEST_F(DiskCommandsTest, UnallocatedPageIsAnError) {
+    const std::string out = run(".hexdump 7");
+    EXPECT_TRUE(out.starts_with("Error: ")) &lt;&lt; out;
+    EXPECT_TRUE(out.ends_with("\n")) &lt;&lt; out;
+}
+
+TEST_F(DiskCommandsTest, TextLongerThanAPageIsRefused) {
+    run(".alloc");
+    EXPECT_EQ(run(".write 1 " + std::string(4097, 'x')), "Error: text does not fit in a page\n");
+}</code></pre></div>
+
+<div class="callout tip">
+  <span class="label">Build before you implement</span>
+  <p>To get it compiling before everything is written, create the three <code>.cpp</code> files with empty function bodies that return an error, e.g. <code>return std::unexpected(Error{ErrorCode::Io, "todo"});</code>. Then <code>make test</code> runs and you watch tests turn green one by one. Use <code>./build/debug/tests/mkdb_tests --gtest_filter='Hexdump.*'</code> to run one group.</p>
+</div>
+
+<h3>Step 3: write the three <code>.cpp</code> files (your part)</h3>
+<p>Do them in this order: each one is a bit harder than the last.</p>
+
+<h4>a) <code>src/util/hexdump.cpp</code>: a pure function, the easiest start</h4>
+<ul>
+  <li>Loop over the bytes 16 at a time: <code>bytes.subspan(pos, n)</code> gives a smaller span, with <code>n = std::min&lt;std::size_t&gt;(16, bytes.size() - pos)</code>.</li>
+  <li>To spot a repeated line, compare it with the previous 16 bytes: <code>std::ranges::equal(line, previous)</code>. Keep a <code>bool</code> that remembers whether you already printed <code>*</code> for the current run.</li>
+  <li>Remember: the last line always prints, even if it repeats.</li>
+  <li>Build the result with <code>std::string</code>'s <code>+=</code> and <code>std::format</code>.</li>
+</ul>
+
+<h4>b) <code>src/storage/disk_manager.cpp</code>: the heart of the lecture</h4>
+<ul>
+  <li>Start with two private helpers in an unnamed namespace: <code>read_all(fd, buffer, n, offset)</code> and <code>write_all(...)</code>. Each loops until all <code>n</code> bytes are done: on <code>-1</code> with <code>EINTR</code>, retry; on another <code>-1</code>, return an <code>Io</code> error with <code>errno</code>; for <code>pread</code>, a <code>0</code> return is also an error (unexpected end of file). Every other method is built on these two.</li>
+  <li>A helper that builds an <code>Io</code> error from <code>errno</code> saves lots of repetition: message = what you were doing + <code>std::strerror(err)</code>.</li>
+  <li><strong><code>create</code></strong>: <code>::open</code> with <code>O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC</code>, mode <code>0644</code>. <code>EEXIST</code> → <code>AlreadyExists</code>. Wrap the fd in a <code>DiskManager</code> immediately (page count 1). Fill a zeroed <code>Page</code> with the header using <code>std::memcpy</code>, write it to page 0, <code>sync()</code>, then sync the directory: <code>::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC)</code>, <code>::fsync</code>, <code>::close</code>. <code>path.parent_path()</code> is empty for a bare file name like <code>dev.mkdb</code>; use <code>"."</code> then.</li>
+  <li><strong><code>open</code></strong>: <code>::open</code> with <code>O_RDWR | O_CLOEXEC</code>. <code>ENOENT</code> → <code>NotFound</code>. Wrap it, then <code>::fstat</code> for the size (<code>st.st_size</code>); reject 0 or a size that isn't a multiple of 4096. Read page 0 and check magic (<code>std::memcmp</code>), version and page size.</li>
+  <li><strong><code>allocate_page</code></strong>: write a zeroed page at offset <code>page_count_ × kPageSize</code>. Only after that succeeds, increment <code>page_count_</code> and return the old value.</li>
+  <li><strong>Offsets</strong>: compute them as <code>off_t</code> (a 64-bit file offset): <code>static_cast&lt;off_t&gt;(id) * kPageSize</code>. Multiplying two 32-bit numbers would overflow past 4 GB.</li>
+  <li><strong>Poisoning</strong>: <code>sync()</code> calls <code>::fdatasync</code>; on failure, set <code>poisoned_ = true</code>. Check <code>poisoned_</code> first in <code>write_page</code>, <code>allocate_page</code> and <code>sync</code>.</li>
+  <li><strong>Moves</strong>: use <code>std::exchange</code> (section 5.2).</li>
+</ul>
+<div class="callout note">
+  <span class="label">What the tests can't check</span>
+  <p>No test makes <code>fdatasync</code> fail, or checks that the directory was synced: a test can't easily cut the power. Those parts of the contract get checked by reading the code. Ask me to review it when you're done.</p>
+</div>
+
+<h4>c) <code>src/commands/disk_commands.cpp</code>: glue</h4>
+<ul>
+  <li>Register each command with a lambda capturing <code>[&amp;disk]</code>, a reference. The header's rule "disk must outlive repl" is what makes that safe.</li>
+  <li>Write one helper, <code>parse_id(const std::string&amp;) -&gt; std::optional&lt;PageId&gt;</code>, with <code>std::from_chars</code>, and use it in <code>.write</code> and <code>.hexdump</code>.</li>
+  <li><code>.write</code>: join <code>args[1..]</code> with single spaces, check it fits, copy it into a zeroed <code>Page</code> with <code>std::memcpy</code>, then <code>write_page</code>.</li>
+  <li><code>.hexdump</code>: read the page, then <code>hexdump(page, std::uint64_t{id} * kPageSize)</code>.</li>
+</ul>
+
+<h3>Step 4: build, test, run</h3>
+<div class="code"><div class="code-title">terminal</div><pre><code>make test      <span class="c"># 42 tests: 13 from lecture 0.1, 29 new</span>
+make run       <span class="c"># opens dev.mkdb, creating it the first time</span></code></pre></div>
+
+<h3>Done when</h3>
+<ul class="checklist">
+  <li><code>make test</code> passes all 42 tests, with no sanitizer reports.</li>
+  <li>In <code>make run</code>: <code>.alloc</code>, <code>.write 1 hello</code>, <code>.exit</code>; run it again and <code>.hexdump 1</code> still shows <code>hello</code>.</li>
+  <li><code>mkdb</code> refuses a file that isn't an mkdb file, e.g. <code>./build/debug/src/mkdb Makefile</code>.</li>
+  <li>Committed.</li>
+</ul>
+
+<!-- ====================================================== 7 -->
+<h2 id="see-it"><span class="num">7</span>See it</h2>
+
+<h3>Your database file, from the inside</h3>
+<div class="code"><div class="code-title">terminal</div><pre><code>$ make run
+mkdb&gt; .dbinfo
+file: dev.mkdb
+page size: 4096
+pages: 1
+mkdb&gt; .alloc
+allocated page 1
+mkdb&gt; .write 1 Hello, page 1!
+wrote 14 bytes to page 1
+mkdb&gt; .hexdump 1
+00001000  48 65 6c 6c 6f 2c 20 70  61 67 65 20 31 21 00 00  |Hello, page 1!..|
+00001010  00 00 00 00 00 00 00 00  00 00 00 00 00 00 00 00  |................|
+*
+00001ff0  00 00 00 00 00 00 00 00  00 00 00 00 00 00 00 00  |................|
+mkdb&gt; .hexdump 0
+00000000  4d 4b 44 42 01 00 00 00  00 10 00 00 00 00 00 00  |MKDB............|
+…</code></pre></div>
+<p>Now look at the same file with the system's own tool. Apart from the final line, it matches your <code>.hexdump</code> exactly:</p>
+<div class="code"><div class="code-title">terminal</div><pre><code>hexdump -C dev.mkdb
+stat dev.mkdb          <span class="c"># Size: 8192 = 2 pages</span></code></pre></div>
+
+<h3>Watch the system calls</h3>
+<p><code>strace</code> prints every system call a program makes. Watch your disk manager at work:</p>
+<div class="code"><div class="code-title">terminal</div><pre><code>printf '.alloc\n.write 2 strace me\n.sync\n.exit\n' | \
+  strace -e trace=openat,pread64,pwrite64,fdatasync ./build/debug/src/mkdb dev.mkdb</code></pre></div>
+<p>You should see, in order:</p>
+<ol>
+  <li><code>openat(..., "dev.mkdb", O_RDWR|O_CLOEXEC) = 3</code>: your fd.</li>
+  <li><code>pread64(3, "MKDB\1...", 4096, 0)</code>: <code>open()</code> checking the header.</li>
+  <li><code>pwrite64(3, ..., 4096, 8192)</code> twice: <code>.alloc</code> writing zeros to page 2, then <code>.write</code> writing the text. 8192 = 2 × 4096.</li>
+  <li><code>fdatasync(3)</code> twice: once for <code>.sync</code>, once when <code>main</code> exits.</li>
+</ol>
+<p>Try <code>strace -T</code> to see how long each <code>fdatasync</code> takes compared with a <code>pwrite</code>. That gap is why databases try hard to sync rarely.</p>
+
+<h3>Bonus: watch SQLite do it</h3>
+<div class="code"><div class="code-title">terminal</div><pre><code>strace -e trace=openat,pwrite64,fdatasync,fsync,unlink \
+  sqlite3 t.db "CREATE TABLE t(x); INSERT INTO t VALUES (1);"</code></pre></div>
+<p>Look for: a <code>t.db-journal</code> file created, written and synced <em>before</em> <code>t.db</code> is touched; 4096-byte <code>pwrite64</code>s to <code>t.db</code> at multiples of 4096; another sync; then the journal deleted. That's SQLite's crash safety in a dozen lines. In Phase 6 you'll build your own version.</p>
+
+<!-- ====================================================== 8 -->
+<h2 id="check"><span class="num">8</span>Check yourself</h2>
+<ol class="questions">
+  <li><code>pwrite</code> returned 4096. Is the page safe from a power cut? What exactly makes it safe?</li>
+  <li>You create a database file, write it, <code>fdatasync</code> it, and lose power. After the reboot the file isn't there. What step was missing, and why does it matter?</li>
+  <li>After a failed <code>fdatasync</code>, why is retrying until it succeeds wrong? What does our DiskManager do instead?</li>
+  <li>PostgreSQL uses 8 KB pages. Describe how one can end up torn, and how <code>full_page_writes</code> repairs it. Why can't a small WAL record ("byte 100 of page 7 changed") repair it alone?</li>
+  <li>What would go wrong if <code>DiskManager</code> could be copied?</li>
+  <li>Why does <code>create()</code> wrap the fd in a <code>DiskManager</code> <em>before</em> writing the header, rather than after?</li>
+  <li>Page offsets are computed as 64-bit <code>off_t</code>. At which page number would a 32-bit multiplication <code>id * 4096</code> go wrong, and how big is the file by then?</li>
+</ol>
+
+<!-- ====================================================== 9 -->
+<h2 id="reading"><span class="num">9</span>Further reading</h2>
+<ul>
+  <li><strong>SQLite, "Atomic Commit In SQLite"</strong>: <a href="https://www.sqlite.org/atomiccommit.html">sqlite.org/atomiccommit.html</a>. The best plain-English explanation of crash safety there is. Read sections 1–3 now; the rest is perfect preparation for Phase 6.</li>
+  <li><strong>SQLite file format</strong>, section 1 (the header): <a href="https://www.sqlite.org/fileformat2.html">sqlite.org/fileformat2.html</a>. Compare it with our page 0.</li>
+  <li><strong>LWN, "PostgreSQL's fsync() surprise"</strong>: <a href="https://lwn.net/Articles/752063/">lwn.net/Articles/752063</a>. The fsyncgate story.</li>
+  <li><strong>Rebello et al., "Can Applications Recover from fsync Failures?"</strong> (USENIX ATC 2020): <a href="https://www.usenix.org/conference/atc20/presentation/rebello">usenix.org</a>. How real databases behave when fsync fails. Many got it wrong.</li>
+  <li><strong>PostgreSQL docs</strong>: <a href="https://www.postgresql.org/docs/current/storage-file-layout.html">Database File Layout</a> and <a href="https://www.postgresql.org/docs/current/wal-reliability.html">Reliability and the Write-Ahead Log</a>.</li>
+  <li><strong>InnoDB doublewrite buffer</strong>: <a href="https://dev.mysql.com/doc/refman/8.4/en/innodb-doublewrite-buffer.html">dev.mysql.com</a>.</li>
+  <li><strong>CMU 15-445, lecture 03 "Database Storage I"</strong>: <a href="https://15445.courses.cs.cmu.edu/fall2024/notes/03-storage1.pdf">notes (PDF)</a>.</li>
+  <li><strong>Man pages</strong>: <a href="https://man7.org/linux/man-pages/man2/fsync.2.html">fsync(2)</a>, <a href="https://man7.org/linux/man-pages/man2/pread.2.html">pread(2)</a>, <a href="https://man7.org/linux/man-pages/man2/open.2.html">open(2)</a>. Read the NOTES and BUGS sections; that's where the surprises are.</li>
+</ul>
+
+<nav class="pager">
+  <a class="prev" href="01-anatomy-of-a-dbms.html"><span class="dir">← Previous</span><span class="title">0.1 Anatomy of a DBMS</span></a>
+  <span class="next"><span class="dir">Next →</span><span class="title">0.3 Bytes on disk (coming)</span></span>
+</nav>
+
+</main>
+</div>
+
+<script src="../assets/lecture.js"></script>
+</body>
+</html>
