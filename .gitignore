@@ -1,0 +1,6 @@
+# Build output
+build/
+
+# SQLite side files the war room creates while it is open
+*.db-wal
+*.db-shm

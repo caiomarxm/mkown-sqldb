@@ -350,11 +350,11 @@
 </figure>
 
 <ul>
-  <li><strong><code>common/error.h</code></strong>: one error type for the whole project (given, header only).</li>
-  <li><strong><code>storage/disk_manager.h</code></strong>: the disk manager (header given; you write the <code>.cpp</code>).</li>
-  <li><strong><code>util/hexdump.h</code></strong>: format bytes like the <code>hexdump -C</code> tool (header given; you write the <code>.cpp</code>).</li>
-  <li><strong><code>commands/disk_commands.h</code></strong>: five new REPL commands (header given; you write the <code>.cpp</code>). These live outside <code>storage/</code> so the storage layer never depends on the REPL.</li>
-  <li><strong><code>main.cpp</code></strong>: <code>mkdb</code> now takes a file name: <code>mkdb dev.mkdb</code> (given).</li>
+  <li><strong><code>common/error.h</code></strong>: one error type for the whole project (printed in full; header only, no <code>.cpp</code>).</li>
+  <li><strong><code>storage/disk_manager.h</code></strong>: the disk manager (header printed in full; you write the <code>.cpp</code>).</li>
+  <li><strong><code>util/hexdump.h</code></strong>: format bytes like the <code>hexdump -C</code> tool (header printed in full; you write the <code>.cpp</code>).</li>
+  <li><strong><code>commands/disk_commands.h</code></strong>: five new REPL commands (header printed in full; you write the <code>.cpp</code>). These live outside <code>storage/</code> so the storage layer never depends on the REPL.</li>
+  <li><strong><code>main.cpp</code></strong>: <code>mkdb</code> now takes a file name: <code>mkdb dev.mkdb</code> (printed in full).</li>
 </ul>
 
 <h3>4.2 Errors: <code>src/common/error.h</code></h3>
@@ -640,13 +640,18 @@ std::optional&lt;PageId&gt; parse_id(const std::string&amp; s);   <span class="c
 <p><code>std::from_chars</code> is the strict way to parse numbers: no exceptions, no locale, and you can tell whether it consumed the whole string. <code>std::optional&lt;T&gt;</code> is <code>expected</code>'s little sibling: a value or nothing, with no reason attached.</p>
 
 <h3>5.8 Test fixtures</h3>
-<p>The new tests use <code>TEST_F</code>: a <strong>fixture</strong> is a class whose members every test in the group gets fresh. <code>DiskManagerTest</code> holds a <code>TempDir</code>, a small RAII class (given, in <code>tests/temp_dir.h</code>) that creates an empty directory and deletes it when the test ends. Members are destroyed in reverse order of declaration. That's why <code>DiskCommandsTest</code> declares <code>disk</code> <em>before</em> <code>repl</code>: the REPL's commands point at the disk, so the REPL must go first.</p>
+<p>The new tests use <code>TEST_F</code>: a <strong>fixture</strong> is a class whose members every test in the group gets fresh. <code>DiskManagerTest</code> holds a <code>TempDir</code>, a small RAII class (in <code>tests/temp_dir.h</code>, printed below) that creates an empty directory and deletes it when the test ends. Members are destroyed in reverse order of declaration. That's why <code>DiskCommandsTest</code> declares <code>disk</code> <em>before</em> <code>repl</code>: the REPL's commands point at the disk, so the REPL must go first.</p>
 
 <!-- ====================================================== 6 -->
 <h2 id="hands-on"><span class="num">6</span>Hands-on</h2>
 
-<h3>Step 1: build changes (given)</h3>
-<p>In the <code>Makefile</code>, add the <code>DB</code> line and pass it to <code>mkdb</code> in the <code>run</code> rule (the indented line starts with a Tab):</p>
+<div class="callout tip">
+  <span class="label">How this works</span>
+  <p>Same as 0.1. The build changes in step 1 are already in the repo: I add them when you start this lecture. The headers, <code>main.cpp</code> and the tests in step 2 you type in. The three <code>.cpp</code> files in step 3 are yours to write.</p>
+</div>
+
+<h3>Step 1: build changes (already in the repo; read them)</h3>
+<p>Nothing to type here. The <code>Makefile</code> gains a <code>DB</code> line, which <code>make run</code> passes to <code>mkdb</code>:</p>
 <div class="code"><div class="code-title">Makefile (changed lines)</div><pre><code>PRESET ?= debug
 DB ?= dev.mkdb          <span class="c"># the database file `make run` opens</span>
 
@@ -654,10 +659,10 @@ DB ?= dev.mkdb          <span class="c"># the database file `make run` opens</sp
 
 run: build
 	./build/$(PRESET)/src/mkdb $(DB)</code></pre></div>
-<p>Add to <code>.gitignore</code>:</p>
+<p><code>.gitignore</code> gains:</p>
 <div class="code"><div class="code-title">.gitignore (add)</div><pre><code><span class="c"># Database files made while trying things out</span>
 *.mkdb</code></pre></div>
-<p>Replace <code>src/CMakeLists.txt</code> and <code>tests/CMakeLists.txt</code>:</p>
+<p>The new <code>src/CMakeLists.txt</code> and <code>tests/CMakeLists.txt</code>, with one library per module:</p>
 <div class="code"><div class="code-title">src/CMakeLists.txt</div><pre><code><span class="c"># One library per module. PUBLIC include dir: code that links a module can</span>
 <span class="c"># #include "&lt;module&gt;/&lt;file&gt;.h".</span>
 add_library(mkdb_repl repl/repl.cpp)
@@ -686,8 +691,8 @@ add_executable(mkdb_tests
 target_link_libraries(mkdb_tests PRIVATE mkdb_commands GTest::gtest_main)
 gtest_discover_tests(mkdb_tests)</code></pre></div>
 
-<h3>Step 2: headers, program and tests (given)</h3>
-<p>Create the four headers from section 4. Replace <code>src/main.cpp</code>:</p>
+<h3>Step 2: headers, program and tests (you type these)</h3>
+<p>Type in the four headers from section 4. Then replace <code>src/main.cpp</code> with:</p>
 <div class="code"><div class="code-title">src/main.cpp</div><pre><code>#include "commands/disk_commands.h"
 #include "repl/repl.h"
 #include "storage/disk_manager.h"

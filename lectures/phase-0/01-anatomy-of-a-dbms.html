@@ -491,19 +491,19 @@
 </ul>
 
 <h3>4.3 Project layout</h3>
-<div class="code"><div class="code-title">mkown-sql-db/</div><pre><code>Makefile               ← short commands: make, make test, make run   (given)
-CMakeLists.txt         ← the real build description                  (given)
-CMakePresets.json      ← "debug" and "release" setups                (given)
-.gitignore                                                            (given)
+<div class="code"><div class="code-title">mkown-sql-db/</div><pre><code>Makefile               ← short commands: make, make test, make run   (in the repo)
+CMakeLists.txt         ← the real build description                  (in the repo)
+CMakePresets.json      ← "debug" and "release" setups                (in the repo)
+.gitignore                                                            (in the repo)
 src/
-  CMakeLists.txt       ← one library per module + the mkdb program    (given)
-  main.cpp             ← mkdb's entry point                           (given)
+  CMakeLists.txt       ← one library per module + the mkdb program    (in the repo)
+  main.cpp             ← mkdb's entry point                           (you type it)
   repl/
-    repl.h             ← the interface                                (given)
-    repl.cpp           ← YOUR implementation
+    repl.h             ← the interface                                (you type it)
+    repl.cpp           ← YOUR implementation                          (you write it)
 tests/
-  CMakeLists.txt                                                      (given)
-  repl_test.cpp        ← the acceptance tests                         (given)
+  CMakeLists.txt                                                      (in the repo)
+  repl_test.cpp        ← the acceptance tests                         (you type it)
 lectures/              ← these pages
 .war-rooms/            ← the course plan and decisions</code></pre></div>
 <p>Each later module gets its own folder under <code>src/</code> and its own library: <code>src/storage/</code>, <code>src/index/</code>, <code>src/sql/</code>…</p>
@@ -714,10 +714,17 @@ square(4);   <span class="c">// 16</span></code></pre></div>
 
 <div class="callout tip">
   <span class="label">How this works</span>
-  <p>Type the given files in. Typing them beats pasting: you notice what each line does. Then write <code>src/repl/repl.cpp</code> yourself until every test passes. Stuck for more than ~20 minutes? Ask me, and say what you tried.</p>
+  <p>Files come from three places:</p>
+  <ul>
+    <li><strong>Build files</strong> (Makefile, CMake files, presets, <code>.gitignore</code>) are already in the repo: I add them when you start a lecture. They are printed below so you can read them, not so you type them.</li>
+    <li><strong>The header, <code>main.cpp</code> and the tests</strong> are printed in full here. You type them in. Typing beats pasting: you read the interface you are about to build.</li>
+    <li><strong><code>src/repl/repl.cpp</code></strong> is yours to write, until every test passes.</li>
+  </ul>
+  <p>Stuck for more than ~20 minutes? Ask me, and say what you tried.</p>
 </div>
 
-<h3>Step 1: the build files (given)</h3>
+<h3>Step 1: the build files (already in the repo; read them)</h3>
+<p>Nothing to type here. Read each file and its comments: you should be able to say what every line is for.</p>
 <div class="code"><div class="code-title">Makefile</div><pre><code><span class="c"># Short commands for everyday work. CMake does the real build;</span>
 <span class="c"># this file only saves typing. Run `make help` to list them.</span>
 
@@ -826,7 +833,7 @@ build/
 *.db-wal
 *.db-shm</code></pre></div>
 
-<h3>Step 2: the header, the program and the tests (given)</h3>
+<h3>Step 2: the header, the program and the tests (you type these)</h3>
 <p><code>src/repl/repl.h</code>: from section 4.4. Then:</p>
 <div class="code"><div class="code-title">src/main.cpp</div><pre><code>#include "repl/repl.h"
 
