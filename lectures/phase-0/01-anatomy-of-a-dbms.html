@@ -1,0 +1,1062 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>0.1 Anatomy of a DBMS — mkdb</title>
+<link rel="stylesheet" href="../assets/lecture.css">
+</head>
+<body>
+
+<!-- Shared arrowheads for every diagram on the page -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" class="arrowhead"/>
+    </marker>
+    <marker id="arr-hi" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" class="arrowhead-hi"/>
+    </marker>
+  </defs>
+</svg>
+
+<header class="topbar">
+  <a class="brand" href="../index.html">mk<span>db</span></a>
+  <span class="crumb">/ Phase 0 — Foundations / 0.1</span>
+</header>
+
+<div class="layout">
+
+<nav class="toc">
+  <h2>On this page</h2>
+  <ol>
+    <li><a href="#why">1. Why</a></li>
+    <li><a href="#theory">2. The layer stack</a>
+      <ol>
+        <li><a href="#stack">The stack</a></li>
+        <li><a href="#one-query">One query, top to bottom</a></li>
+        <li><a href="#numbers">Why pages? The numbers</a></li>
+        <li><a href="#process-models">Process models</a></li>
+      </ol>
+    </li>
+    <li><a href="#real-dbs">3. How real databases do it</a></li>
+    <li><a href="#design">4. Our design</a></li>
+    <li><a href="#cpp">5. C++ corner</a></li>
+    <li><a href="#hands-on">6. Hands-on</a></li>
+    <li><a href="#see-it">7. See it</a></li>
+    <li><a href="#check">8. Check yourself</a></li>
+    <li><a href="#reading">9. Further reading</a></li>
+  </ol>
+</nav>
+
+<main>
+
+<div class="lecture-header">
+  <p class="eyebrow">Phase 0 · Lecture 1</p>
+  <h1>Anatomy of a DBMS, and the walking skeleton</h1>
+  <p class="subtitle">The map of every database, layer by layer. Then the first piece of ours: a build, tests, and a tiny shell that every later lecture plugs into.</p>
+  <div class="meta">
+    <span class="pill">Reading ~40 min</span>
+    <span class="pill">Hands-on ~2–4 h</span>
+    <span class="pill">You build: project skeleton + <code>mkdb</code> shell</span>
+  </div>
+</div>
+
+<!-- ====================================================== 1 -->
+<h2 id="why"><span class="num">1</span>Why</h2>
+
+<p>Before building any part, you need the map of the whole thing. A <strong>DBMS</strong> (database management system) is a program with three jobs:</p>
+<ol>
+  <li><strong>Keep data safe.</strong> Once it says "saved", the data survives crashes and power cuts.</li>
+  <li><strong>Answer questions fast.</strong> Finding 1 row among 100 million takes microseconds, not minutes.</li>
+  <li><strong>Let many users share it.</strong> Many clients read and write at once without corrupting each other's work.</li>
+</ol>
+<p>SQLite, PostgreSQL and MySQL solve these three jobs with the same stack of layers. Once you see the stack, every lecture in this course is just "build the next layer".</p>
+
+<!-- ====================================================== 2 -->
+<h2 id="theory"><span class="num">2</span>The layer stack</h2>
+
+<h3 id="stack">2.1 The stack</h3>
+
+<p>Each layer only talks to the one directly below it. That is what lets us build and test them one at a time. Here is the stack, with what one query looks like as it passes through each layer:</p>
+
+<figure class="diagram">
+<svg viewBox="0 0 760 560" role="img" aria-label="The layers of a database, from SQL text down to the file on disk">
+  <text x="20" y="24" class="mono small bold">"SELECT name FROM users WHERE id = 42;"</text>
+  <line class="line" x1="160" y1="30" x2="160" y2="38" marker-end="url(#arr)"/>
+
+  <!-- query processing -->
+  <rect class="l1" x="20" y="40"  width="290" height="44" rx="6"/><text x="36" y="67" class="bold">Lexer</text><text x="296" y="67" class="tiny t1" text-anchor="end">Phase 4</text>
+  <rect class="l1" x="20" y="96"  width="290" height="44" rx="6"/><text x="36" y="123" class="bold">Parser</text><text x="296" y="123" class="tiny t1" text-anchor="end">Phase 4</text>
+  <rect class="l1" x="20" y="152" width="290" height="44" rx="6"/><text x="36" y="179" class="bold">Binder</text><text x="296" y="179" class="tiny t1" text-anchor="end">Phase 4</text>
+  <rect class="l1" x="20" y="208" width="290" height="44" rx="6"/><text x="36" y="235" class="bold">Planner / optimizer</text><text x="296" y="235" class="tiny t1" text-anchor="end">Phases 4–5</text>
+  <!-- execution -->
+  <rect class="l2" x="20" y="264" width="290" height="44" rx="6"/><text x="36" y="291" class="bold">Executor</text><text x="296" y="291" class="tiny t2" text-anchor="end">Phase 3</text>
+  <!-- access + txn -->
+  <rect class="l3" x="20" y="320" width="190" height="44" rx="6"/><text x="36" y="340" class="bold">B+tree · TableHeap</text><text x="36" y="356" class="tiny t3">Phases 1–2</text>
+  <rect class="l3" x="218" y="320" width="92" height="44" rx="6"/><text x="264" y="341" class="small bold" text-anchor="middle">Transactions</text><text x="264" y="356" class="tiny t3" text-anchor="middle">Phase 7</text>
+  <!-- storage -->
+  <rect class="l4" x="20" y="376" width="190" height="44" rx="6"/><text x="36" y="403" class="bold">Buffer pool</text><text x="200" y="403" class="tiny t4" text-anchor="end">Phase 1</text>
+  <rect class="l4" x="218" y="376" width="92" height="44" rx="6"/><text x="264" y="397" class="small bold" text-anchor="middle">WAL</text><text x="264" y="412" class="tiny t4" text-anchor="middle">Phase 6</text>
+  <!-- disk -->
+  <rect class="l5" x="20" y="432" width="290" height="44" rx="6"/><text x="36" y="459" class="bold">Disk manager</text><text x="296" y="459" class="tiny t5" text-anchor="end">Phase 0</text>
+
+  <!-- arrows between layers -->
+  <g>
+    <line class="line" x1="160" y1="84"  x2="160" y2="94"  marker-end="url(#arr)"/>
+    <line class="line" x1="160" y1="140" x2="160" y2="150" marker-end="url(#arr)"/>
+    <line class="line" x1="160" y1="196" x2="160" y2="206" marker-end="url(#arr)"/>
+    <line class="line" x1="160" y1="252" x2="160" y2="262" marker-end="url(#arr)"/>
+    <line class="line" x1="115" y1="308" x2="115" y2="318" marker-end="url(#arr)"/>
+    <line class="line" x1="115" y1="364" x2="115" y2="374" marker-end="url(#arr)"/>
+    <line class="line" x1="115" y1="420" x2="115" y2="430" marker-end="url(#arr)"/>
+    <line class="line" x1="160" y1="476" x2="160" y2="494" marker-end="url(#arr)"/>
+  </g>
+
+  <!-- the file -->
+  <rect class="box" x="60" y="496" width="200" height="40" rx="4"/>
+  <g class="tiny muted">
+    <line class="line" x1="100" y1="496" x2="100" y2="536"/><line class="line" x1="140" y1="496" x2="140" y2="536"/>
+    <line class="line" x1="180" y1="496" x2="180" y2="536"/><line class="line" x1="220" y1="496" x2="220" y2="536"/>
+  </g>
+  <text x="160" y="552" class="small muted" text-anchor="middle">mydb.db — a row of 4 KB pages</text>
+
+  <!-- what each layer sees -->
+  <g class="small">
+    <line class="line dash" x1="318" y1="62" x2="336" y2="62"/>
+    <text x="344" y="58" class="mono">[SELECT] [name] [FROM] [users]</text>
+    <text x="344" y="74" class="mono">[WHERE] [id] [=] [42] [;]</text>
+
+    <line class="line dash" x1="318" y1="118" x2="336" y2="118"/>
+    <text x="344" y="114" class="mono">Select{ cols: [name], from: users,</text>
+    <text x="344" y="130" class="mono">        where: id = 42 }</text>
+
+    <line class="line dash" x1="318" y1="174" x2="336" y2="174"/>
+    <text x="344" y="170">users → table #3,  id → column 0 (INT),</text>
+    <text x="344" y="186">name → column 1 (TEXT).  Unknown name? Error here.</text>
+
+    <line class="line dash" x1="318" y1="230" x2="336" y2="230"/>
+    <text x="344" y="226" class="mono">Projection(name)</text>
+    <text x="344" y="242" class="mono">  └ IndexScan(users_pk, key = 42)</text>
+
+    <line class="line dash" x1="318" y1="286" x2="336" y2="286"/>
+    <text x="344" y="282">Projection calls next() on IndexScan,</text>
+    <text x="344" y="298">which returns one row at a time.</text>
+
+    <line class="line dash" x1="318" y1="342" x2="336" y2="342"/>
+    <text x="344" y="338">Index: key 42 → row address (page 7, slot 3).</text>
+    <text x="344" y="354">Heap: "give me slot 3 of page 7".</text>
+
+    <line class="line dash" x1="318" y1="398" x2="336" y2="398"/>
+    <text x="344" y="394">Is page 7 in memory? Yes → return it.</text>
+    <text x="344" y="410">No → ask the disk manager, then keep a copy.</text>
+
+    <line class="line dash" x1="318" y1="454" x2="336" y2="454"/>
+    <text x="344" y="450">Read 4096 bytes at byte offset</text>
+    <text x="344" y="466" class="mono">7 × 4096 = 28,672</text>
+  </g>
+</svg>
+<figcaption><b>Figure 1.</b> The layer stack. Left: the layers and the phase that builds each one. Right: what the query <code>SELECT name FROM users WHERE id = 42</code> looks like at each layer.</figcaption>
+</figure>
+
+<div class="callout note">
+  <span class="label">Terms</span>
+  <dl class="terms">
+    <dt>Token</dt><dd>One meaningful "word" of SQL: a keyword, a name, a number or a symbol.</dd>
+    <dt>AST (abstract syntax tree)</dt><dd>A tree that describes the query's structure, e.g. a <code>Select</code> node with children for the columns, the table and the condition.</dd>
+    <dt>Catalog</dt><dd>The database's own list of tables, columns, types and indexes. It is stored inside the database file too.</dd>
+    <dt>Plan</dt><dd>A tree of operators (scan, filter, join…) that says exactly <em>how</em> to compute the answer.</dd>
+    <dt>Page</dt><dd>A fixed-size block of bytes (we'll use 4 KB). The database reads and writes the disk only in whole pages.</dd>
+    <dt>Buffer pool</dt><dd>The database's own cache of pages in memory (RAM).</dd>
+    <dt>WAL (write-ahead log)</dt><dd>An append-only file of "what changed", written <em>before</em> the data pages. After a crash, replaying it repairs the database.</dd>
+    <dt>Transaction</dt><dd>A group of changes that either all happen or none do.</dd>
+  </dl>
+</div>
+
+<h3 id="one-query">2.2 One query, top to bottom</h3>
+
+<p>The bottom half of Figure 1 is where the database actually finds the row. Here it is in detail:</p>
+
+<figure class="diagram">
+<svg viewBox="0 0 760 330" role="img" aria-label="Looking up key 42: B+tree to heap page to file">
+  <text x="170" y="16" class="small bold" text-anchor="middle">B+tree index on id</text>
+  <!-- tree -->
+  <rect class="box hi" x="120" y="30" width="100" height="30" rx="4" style="stroke-width:2"/>
+  <text x="170" y="50" class="mono small" text-anchor="middle">50</text>
+  <rect class="box hi" x="40" y="95" width="90" height="30" rx="4" style="stroke-width:2"/>
+  <text x="85" y="115" class="mono small" text-anchor="middle">30</text>
+  <rect class="box" x="210" y="95" width="90" height="30" rx="4"/>
+  <text x="255" y="115" class="mono small" text-anchor="middle">70</text>
+  <rect class="box" x="5"   y="160" width="78" height="30" rx="4"/><text x="44"  y="180" class="mono small" text-anchor="middle">10 · 20</text>
+  <rect class="box hi" x="90" y="160" width="78" height="30" rx="4" style="stroke-width:2"/><text x="129" y="180" class="mono small" text-anchor="middle">30 · 42</text>
+  <rect class="box" x="175" y="160" width="78" height="30" rx="4"/><text x="214" y="180" class="mono small" text-anchor="middle">50 · 60</text>
+  <rect class="box" x="260" y="160" width="78" height="30" rx="4"/><text x="299" y="180" class="mono small" text-anchor="middle">70 · 90</text>
+  <line class="line hi" x1="155" y1="60" x2="95" y2="95" style="stroke-width:2"/>
+  <line class="line" x1="185" y1="60" x2="245" y2="95"/>
+  <line class="line" x1="70" y1="125" x2="48" y2="160"/>
+  <line class="line hi" x1="100" y1="125" x2="125" y2="160" style="stroke-width:2"/>
+  <line class="line" x1="240" y1="125" x2="218" y2="160"/>
+  <line class="line" x1="270" y1="125" x2="295" y2="160"/>
+  <text x="129" y="214" class="mono small hi-fill" text-anchor="middle">42 → (page 7, slot 3)</text>
+  <text x="170" y="240" class="tiny muted" text-anchor="middle">42 &lt; 50 → go left;  42 ≥ 30 → go right</text>
+
+  <!-- path to heap page -->
+  <path class="line hi" d="M215,210 L355,210 L355,141 L378,141" style="stroke-width:1.8" marker-end="url(#arr-hi)"/>
+
+  <!-- heap page -->
+  <text x="455" y="24" class="small bold" text-anchor="middle">Heap page 7 (in the buffer pool)</text>
+  <rect class="box" x="380" y="34" width="150" height="182" rx="4"/>
+  <rect class="l5" x="380" y="34" width="150" height="22" rx="4"/>
+  <text x="455" y="49" class="tiny" text-anchor="middle">page header</text>
+  <g class="tiny">
+    <rect class="box" x="386" y="62" width="30" height="18"/><text x="401" y="75" text-anchor="middle">0</text>
+    <rect class="box" x="420" y="62" width="30" height="18"/><text x="435" y="75" text-anchor="middle">1</text>
+    <rect class="box" x="454" y="62" width="30" height="18"/><text x="469" y="75" text-anchor="middle">2</text>
+    <rect class="box hi" x="488" y="62" width="30" height="18" style="stroke-width:2"/><text x="503" y="75" text-anchor="middle">3</text>
+  </g>
+  <text x="455" y="100" class="tiny muted" text-anchor="middle">free space</text>
+  <text x="455" y="118" class="tiny muted" text-anchor="middle">slot 3 points to row 3</text>
+  <g class="tiny">
+    <rect class="l3 " x="386" y="132" width="138" height="18" style="stroke:var(--d-hi);stroke-width:2"/><text x="455" y="145" text-anchor="middle">row 3: (42, "Ada")</text>
+    <rect class="l3" x="386" y="152" width="138" height="18"/><text x="455" y="165" text-anchor="middle">row 2</text>
+    <rect class="l3" x="386" y="172" width="138" height="18"/><text x="455" y="185" text-anchor="middle">row 1</text>
+    <rect class="l3" x="386" y="192" width="138" height="18"/><text x="455" y="205" text-anchor="middle">row 0</text>
+  </g>
+  <path class="line hi" d="M518,71 L540,71 L540,141 L526,141" marker-end="url(#arr-hi)"/>
+
+  <!-- steps -->
+  <g class="small">
+    <text x="600" y="40" class="bold">Steps</text>
+    <text x="600" y="62">① walk the B+tree:</text>
+    <text x="616" y="78" class="muted">3 page reads</text>
+    <text x="600" y="102">② get page 7 from</text>
+    <text x="616" y="118" class="muted">the buffer pool</text>
+    <text x="600" y="142">③ slot 3 → the row</text>
+    <text x="600" y="166">④ not cached? the disk</text>
+    <text x="616" y="182" class="muted">manager reads it</text>
+  </g>
+
+  <!-- file strip -->
+  <path class="line dash" d="M455,216 L455,246 L556,246 L556,262" marker-end="url(#arr)"/>
+  <g class="tiny">
+    <rect class="box" x="16"  y="264" width="66" height="30"/><text x="49"  y="283" text-anchor="middle">page 0</text>
+    <rect class="box" x="88"  y="264" width="66" height="30"/><text x="121" y="283" text-anchor="middle">page 1</text>
+    <rect class="box" x="160" y="264" width="66" height="30"/><text x="193" y="283" text-anchor="middle">page 2</text>
+    <rect class="box" x="232" y="264" width="66" height="30"/><text x="265" y="283" text-anchor="middle">page 3</text>
+    <rect class="box" x="304" y="264" width="66" height="30"/><text x="337" y="283" text-anchor="middle">page 4</text>
+    <rect class="box" x="376" y="264" width="66" height="30"/><text x="409" y="283" text-anchor="middle">page 5</text>
+    <rect class="box" x="448" y="264" width="66" height="30"/><text x="481" y="283" text-anchor="middle">page 6</text>
+    <rect class="l4"  x="520" y="264" width="72" height="30" style="stroke:var(--d-hi);stroke-width:2"/><text x="556" y="283" text-anchor="middle" class="bold">page 7</text>
+    <rect class="box" x="598" y="264" width="66" height="30"/><text x="631" y="283" text-anchor="middle">page 8</text>
+    <rect class="box" x="670" y="264" width="66" height="30"/><text x="703" y="283" text-anchor="middle">…</text>
+  </g>
+  <text x="16" y="316" class="small muted">The .db file on disk. Page 7 starts at byte 7 × 4096 = 28,672.</text>
+</svg>
+<figcaption><b>Figure 2.</b> Finding the row with <code>id = 42</code>: the index gives a <em>row address</em>, the heap page holds the row, and the file is just pages laid end to end.</figcaption>
+</figure>
+
+<p>A write (<code>INSERT</code>, <code>UPDATE</code>) goes down the same stack, with two extras:</p>
+<ul>
+  <li>It first appends a record to the <strong>WAL</strong> ("row 3 of page 7 changed from X to Y").</li>
+  <li>It changes the page in memory and marks it <strong>dirty</strong>, meaning "changed in RAM, not yet written back". The buffer pool writes dirty pages to disk later, in the background.</li>
+</ul>
+<p>If the machine crashes before page 7 reaches disk, the WAL still has the change, and recovery replays it. That's Phase 6.</p>
+
+<h3 id="numbers">2.3 Why pages and caching? The numbers</h3>
+
+<figure class="diagram">
+<svg viewBox="0 0 760 250" role="img" aria-label="Access latency on a log scale">
+  <g class="small">
+    <text x="190" y="38" text-anchor="end">CPU cache</text>
+    <text x="190" y="88" text-anchor="end">RAM</text>
+    <text x="190" y="138" text-anchor="end">NVMe SSD (random read)</text>
+    <text x="190" y="188" text-anchor="end">Spinning disk (random read)</text>
+  </g>
+  <rect class="l1" x="210" y="20"  width="6"   height="28" rx="3"/>
+  <rect class="l2" x="210" y="70"  width="140" height="28" rx="3"/>
+  <rect class="l4" x="210" y="120" width="329" height="28" rx="3"/>
+  <rect class="l3" x="210" y="170" width="479" height="28" rx="3"/>
+  <g class="small bold">
+    <text x="224" y="39">~1 ns</text>
+    <text x="358" y="89">~100 ns</text>
+    <text x="547" y="139">~20–100 µs</text>
+    <text x="680" y="189" text-anchor="end">~5–10 ms</text>
+  </g>
+  <line class="line" x1="210" y1="212" x2="700" y2="212"/>
+  <g class="tiny muted" text-anchor="middle">
+    <line class="line" x1="210" y1="208" x2="210" y2="216"/><text x="210" y="230">1 ns</text>
+    <line class="line" x1="420" y1="208" x2="420" y2="216"/><text x="420" y="230">1 µs</text>
+    <line class="line" x1="630" y1="208" x2="630" y2="216"/><text x="630" y="230">1 ms</text>
+  </g>
+  <text x="700" y="246" class="tiny muted" text-anchor="end">log scale: each tick is 1,000× slower than the one before</text>
+</svg>
+<figcaption><b>Figure 3.</b> Rough time for one access. An SSD read is <b>hundreds to a thousand times slower</b> than RAM; a spinning disk, tens of thousands of times.</figcaption>
+</figure>
+
+<p>Two design rules follow, and they shape everything we build:</p>
+<ol>
+  <li><strong>Move data in big chunks (pages).</strong> Reading 4 KB from disk costs about the same as reading 8 bytes, so always read whole pages.</li>
+  <li><strong>Avoid touching the disk.</strong> Cache pages in a buffer pool. Use structures like B+trees that find any row among millions in 3–4 page reads.</li>
+</ol>
+
+<h3 id="process-models">2.4 Process models: who runs the queries?</h3>
+
+<figure class="diagram">
+<svg viewBox="0 0 760 260" role="img" aria-label="Three process models: embedded, process per connection, thread per connection">
+  <g class="small bold" text-anchor="middle">
+    <text x="125" y="18">Embedded</text>
+    <text x="380" y="18">Process per connection</text>
+    <text x="635" y="18">Thread per connection</text>
+  </g>
+  <g class="tiny muted" text-anchor="middle">
+    <text x="125" y="32">SQLite</text><text x="380" y="32">PostgreSQL</text><text x="635" y="32">MySQL</text>
+  </g>
+
+  <!-- embedded -->
+  <rect class="box dash" x="25" y="44" width="200" height="130" rx="6"/>
+  <text x="35" y="60" class="tiny muted">your app's process</text>
+  <rect class="box" x="45" y="70" width="160" height="32" rx="4"/><text x="125" y="91" class="small" text-anchor="middle">your app code</text>
+  <line class="line" x1="125" y1="102" x2="125" y2="118" marker-end="url(#arr)"/>
+  <rect class="l2" x="45" y="120" width="160" height="40" rx="4"/><text x="125" y="144" class="small bold" text-anchor="middle">SQLite library</text>
+  <line class="line" x1="125" y1="174" x2="125" y2="204" marker-end="url(#arr)"/>
+  <rect class="l5" x="65" y="206" width="120" height="30" rx="4"/><text x="125" y="226" class="small" text-anchor="middle">app.db</text>
+
+  <!-- process per connection -->
+  <g class="tiny" text-anchor="middle">
+    <rect class="box" x="285" y="44" width="56" height="22" rx="11"/><text x="313" y="59">client</text>
+    <rect class="box" x="352" y="44" width="56" height="22" rx="11"/><text x="380" y="59">client</text>
+    <rect class="box" x="419" y="44" width="56" height="22" rx="11"/><text x="447" y="59">client</text>
+  </g>
+  <line class="line" x1="313" y1="66" x2="313" y2="82" marker-end="url(#arr)"/>
+  <line class="line" x1="380" y1="66" x2="380" y2="82" marker-end="url(#arr)"/>
+  <line class="line" x1="447" y1="66" x2="447" y2="82" marker-end="url(#arr)"/>
+  <g class="tiny" text-anchor="middle">
+    <rect class="l2" x="285" y="84" width="56" height="34" rx="4"/><text x="313" y="98">backend</text><text x="313" y="111">process</text>
+    <rect class="l2" x="352" y="84" width="56" height="34" rx="4"/><text x="380" y="98">backend</text><text x="380" y="111">process</text>
+    <rect class="l2" x="419" y="84" width="56" height="34" rx="4"/><text x="447" y="98">backend</text><text x="447" y="111">process</text>
+  </g>
+  <line class="line" x1="313" y1="118" x2="313" y2="138" marker-end="url(#arr)"/>
+  <line class="line" x1="380" y1="118" x2="380" y2="138" marker-end="url(#arr)"/>
+  <line class="line" x1="447" y1="118" x2="447" y2="138" marker-end="url(#arr)"/>
+  <rect class="l4" x="285" y="140" width="190" height="34" rx="4"/>
+  <text x="380" y="154" class="small bold" text-anchor="middle">shared memory</text>
+  <text x="380" y="168" class="tiny" text-anchor="middle">buffer pool, locks, WAL buffers</text>
+  <line class="line" x1="380" y1="174" x2="380" y2="204" marker-end="url(#arr)"/>
+  <rect class="l5" x="320" y="206" width="120" height="30" rx="4"/><text x="380" y="226" class="small" text-anchor="middle">data files</text>
+
+  <!-- thread per connection -->
+  <g class="tiny" text-anchor="middle">
+    <rect class="box" x="540" y="44" width="56" height="22" rx="11"/><text x="568" y="59">client</text>
+    <rect class="box" x="607" y="44" width="56" height="22" rx="11"/><text x="635" y="59">client</text>
+    <rect class="box" x="674" y="44" width="56" height="22" rx="11"/><text x="702" y="59">client</text>
+  </g>
+  <rect class="box dash" x="530" y="76" width="210" height="114" rx="6"/>
+  <text x="538" y="184" class="tiny muted">one mysqld process</text>
+  <line class="line" x1="568" y1="66" x2="568" y2="94" marker-end="url(#arr)"/>
+  <line class="line" x1="635" y1="66" x2="635" y2="94" marker-end="url(#arr)"/>
+  <line class="line" x1="702" y1="66" x2="702" y2="94" marker-end="url(#arr)"/>
+  <g class="tiny" text-anchor="middle">
+    <rect class="l2" x="540" y="96" width="56" height="24" rx="4"/><text x="568" y="112">thread</text>
+    <rect class="l2" x="607" y="96" width="56" height="24" rx="4"/><text x="635" y="112">thread</text>
+    <rect class="l2" x="674" y="96" width="56" height="24" rx="4"/><text x="702" y="112">thread</text>
+  </g>
+  <rect class="l4" x="540" y="134" width="190" height="34" rx="4"/>
+  <text x="635" y="148" class="small bold" text-anchor="middle">buffer pool</text>
+  <text x="635" y="162" class="tiny" text-anchor="middle">ordinary memory, shared by threads</text>
+  <line class="line" x1="635" y1="190" x2="635" y2="204" marker-end="url(#arr)"/>
+  <rect class="l5" x="575" y="206" width="120" height="30" rx="4"/><text x="635" y="226" class="small" text-anchor="middle">data files</text>
+</svg>
+<figcaption><b>Figure 4.</b> Three ways to run a database. <code>mkdb</code> starts embedded, like SQLite (Phases 0–7). In Phase 8 it becomes a server with a thread per connection, like MySQL.</figcaption>
+</figure>
+
+<ul>
+  <li><strong>Embedded library.</strong> The database is a library linked into your program. No server, no network: a function call opens the file.</li>
+  <li><strong>Process per connection.</strong> A supervisor process (Postgres calls it the <em>postmaster</em>) starts one OS process per client. Processes don't share memory by default, so the cache and lock tables live in <strong>shared memory</strong>, a region the OS maps into all of them.</li>
+  <li><strong>Thread per connection.</strong> One server process, one thread per client. Threads in a process share memory naturally.</li>
+</ul>
+
+<!-- ====================================================== 3 -->
+<h2 id="real-dbs"><span class="num">3</span>How real databases do it</h2>
+
+<h3>3.1 Side by side</h3>
+<div class="table-wrap"><table>
+  <thead><tr><th></th><th>SQLite</th><th>PostgreSQL</th><th>MySQL + InnoDB</th></tr></thead>
+  <tbody>
+    <tr><td><strong>Runs as</strong></td><td>embedded library</td><td>process per connection</td><td>thread per connection</td></tr>
+    <tr><td><strong>Tables stored as</strong></td><td>a B+tree keyed by <code>rowid</code></td><td>a <strong>heap file</strong> + separate B+tree indexes</td><td>a B+tree keyed by primary key (a "clustered index")</td></tr>
+    <tr><td><strong>Executor</strong></td><td><strong>bytecode virtual machine</strong> (VDBE)</td><td>tree of plan nodes, pull-based</td><td>tree of row iterators, pull-based</td></tr>
+    <tr><td><strong>Crash safety</strong></td><td>rollback journal, or a WAL of whole pages</td><td>WAL, redo-only</td><td>redo log + undo log (closest to ARIES)</td></tr>
+    <tr><td><strong>Concurrency</strong></td><td>one writer at a time (file locks)</td><td>MVCC; old row versions stay in the heap</td><td>MVCC; old versions rebuilt from the undo log</td></tr>
+  </tbody>
+</table></div>
+
+<p><strong>MVCC</strong> (multi-version concurrency control): instead of overwriting a row, keep the old version, so readers see a consistent snapshot without waiting for writers. <strong>ARIES</strong> is the classic crash-recovery algorithm: replay history from the log, then undo unfinished transactions. Both come later (Phases 7 and 6).</p>
+
+<h3>3.2 The big idea of each</h3>
+<ul>
+  <li><strong>SQLite compiles SQL into bytecode.</strong> The "plan" is a flat program of instructions (<code>OpenRead</code>, <code>SeekGE</code>, <code>Column</code>, <code>ResultRow</code>, <code>Next</code>) run by one big <code>switch</code> loop in <code>vdbe.c</code>. Also unusual: the tokenizer <em>calls</em> the parser, one token at a time.</li>
+  <li><strong>PostgreSQL is built to be extended.</strong> Data types, operators, index types and even table storage formats plug in through the catalog. Its source tree has <code>README</code> files that read like textbook chapters.</li>
+  <li><strong>MySQL has pluggable storage engines.</strong> The SQL layer (<code>sql/</code>) knows nothing about pages. It calls an abstract <code>handler</code> interface, and each table picks an engine: InnoDB, MyISAM, MEMORY…</li>
+</ul>
+
+<h3>3.3 Where to look in the source</h3>
+<p>You'll come back to this table in every lecture. Paths are relative to each repository: <a href="https://github.com/sqlite/sqlite">sqlite/sqlite</a>, <a href="https://github.com/postgres/postgres">postgres/postgres</a>, <a href="https://github.com/mysql/mysql-server">mysql/mysql-server</a>.</p>
+<div class="table-wrap"><table>
+  <thead><tr><th>Layer</th><th>SQLite</th><th>PostgreSQL</th><th>MySQL / InnoDB</th></tr></thead>
+  <tbody>
+    <tr><td>Lexer</td><td><code>src/tokenize.c</code></td><td><code>src/backend/parser/scan.l</code></td><td><code>sql/sql_lex.cc</code></td></tr>
+    <tr><td>Parser</td><td><code>src/parse.y</code> (Lemon)</td><td><code>src/backend/parser/gram.y</code> (Bison)</td><td><code>sql/sql_yacc.yy</code> (Bison)</td></tr>
+    <tr><td>Binder</td><td><code>src/resolve.c</code></td><td><code>src/backend/parser/analyze.c</code></td><td><code>sql/sql_resolver.cc</code></td></tr>
+    <tr><td>Planner</td><td><code>src/where.c</code>, <code>src/select.c</code></td><td><code>src/backend/optimizer/</code></td><td><code>sql/sql_optimizer.cc</code>, <code>sql/join_optimizer/</code></td></tr>
+    <tr><td>Executor</td><td><code>src/vdbe.c</code></td><td><code>src/backend/executor/</code> (<code>node*.c</code>)</td><td><code>sql/iterators/</code></td></tr>
+    <tr><td>Table storage</td><td><code>src/btree.c</code></td><td><code>src/backend/access/heap/</code></td><td><code>storage/innobase/btr/</code>, <code>row/</code></td></tr>
+    <tr><td>B+tree index</td><td><code>src/btree.c</code></td><td><code>src/backend/access/nbtree/</code></td><td><code>storage/innobase/btr/</code></td></tr>
+    <tr><td>Page layout</td><td><code>src/btree.c</code></td><td><code>src/backend/storage/page/bufpage.c</code></td><td><code>storage/innobase/page/</code></td></tr>
+    <tr><td>Buffer pool</td><td><code>src/pager.c</code>, <code>src/pcache1.c</code></td><td><code>src/backend/storage/buffer/</code></td><td><code>storage/innobase/buf/</code></td></tr>
+    <tr><td>Log / recovery</td><td><code>src/pager.c</code>, <code>src/wal.c</code></td><td><code>src/backend/access/transam/xlog*.c</code></td><td><code>storage/innobase/log/</code>, <code>trx/</code></td></tr>
+    <tr><td>Locks</td><td>file locks in <code>src/os_unix.c</code></td><td><code>src/backend/storage/lmgr/</code></td><td><code>storage/innobase/lock/</code></td></tr>
+    <tr><td>Catalog</td><td><code>sqlite_schema</code> table, <code>src/build.c</code></td><td><code>src/backend/catalog/</code></td><td><code>sql/dd/</code>, <code>storage/innobase/dict/</code></td></tr>
+    <tr><td>Disk / OS</td><td><code>src/os_unix.c</code> (VFS)</td><td><code>src/backend/storage/smgr/md.c</code></td><td><code>storage/innobase/fil/</code>, <code>os/</code></td></tr>
+  </tbody>
+</table></div>
+
+<div class="callout key">
+  <span class="label">What we borrow from whom</span>
+  <ul>
+    <li><strong>PostgreSQL</strong>: the storage layout (heap + separate B+tree indexes, slotted pages, a clock-sweep buffer pool) and the executor shape (a tree of operators with <code>next()</code>).</li>
+    <li><strong>InnoDB</strong>: crash recovery with both redo and undo, in Phase 6.</li>
+    <li><strong>SQLite</strong>: the best small, readable, end-to-end reference. When in doubt, read how SQLite does it.</li>
+  </ul>
+</div>
+
+<!-- ====================================================== 4 -->
+<h2 id="design"><span class="num">4</span>Our design</h2>
+
+<h3>4.1 The walking skeleton</h3>
+<p>A <strong>walking skeleton</strong> is the thinnest version of the whole system that runs end to end: it builds, it has tests, you can start it. It does almost nothing yet, but every later lecture <em>adds</em> to something that already runs, instead of assembling parts at the end.</p>
+<p>Ours has three parts:</p>
+<ol>
+  <li>A build with a <strong>debug</strong> setup (bug-catching sanitizers on) and a <strong>release</strong> setup, driven by a <code>Makefile</code>.</li>
+  <li>GoogleTest, so <code>make test</code> runs every test.</li>
+  <li><code>mkdb</code>, a <strong>REPL</strong> (read–eval–print loop: read a line, run it, print the result, repeat). For now it understands only <strong>dot-commands</strong> like <code>.help</code> and <code>.exit</code>, the same style SQLite's shell uses.</li>
+</ol>
+
+<h3>4.2 How the REPL works</h3>
+
+<figure class="diagram">
+<svg viewBox="0 0 760 230" role="img" aria-label="How the REPL handles one line">
+  <rect class="box" x="10" y="50" width="150" height="56" rx="6"/>
+  <text x="85" y="44" class="tiny muted" text-anchor="middle">one line of input</text>
+  <text x="85" y="83" class="mono small" text-anchor="middle">.echo hi there</text>
+  <line class="line" x1="160" y1="78" x2="186" y2="78" marker-end="url(#arr)"/>
+
+  <rect class="l2" x="188" y="50" width="160" height="56" rx="6"/>
+  <text x="268" y="44" class="tiny muted" text-anchor="middle">split_words()</text>
+  <text x="268" y="76" class="mono tiny" text-anchor="middle">{".echo", "hi",</text>
+  <text x="268" y="92" class="mono tiny" text-anchor="middle">"there"}</text>
+  <line class="line" x1="348" y1="78" x2="380" y2="78" marker-end="url(#arr)"/>
+  <text x="364" y="70" class="tiny muted" text-anchor="middle">"."</text>
+
+  <rect class="l1" x="382" y="10" width="180" height="142" rx="6"/>
+  <text x="472" y="30" class="small bold" text-anchor="middle">command table</text>
+  <g class="mono tiny">
+    <text x="396" y="54">.echo   → handler</text>
+    <text x="396" y="72">.exit   → handler</text>
+    <text x="396" y="90">.help   → handler</text>
+    <text x="396" y="112" class="faded">.hexdump  (lecture 0.2)</text>
+    <text x="396" y="130" class="faded">.page     (lecture 1.1)</text>
+    <text x="396" y="146" class="faded">…</text>
+  </g>
+  <rect x="388" y="42" width="168" height="18" rx="3" fill="none" style="stroke:var(--d-hi);stroke-width:1.5"/>
+  <line class="line" x1="562" y1="51" x2="592" y2="51" marker-end="url(#arr)"/>
+
+  <rect class="l3" x="594" y="26" width="156" height="56" rx="6"/>
+  <text x="672" y="48" class="mono tiny" text-anchor="middle">handler({"hi","there"},</text>
+  <text x="672" y="64" class="mono tiny" text-anchor="middle">out) → Continue</text>
+  <line class="line" x1="672" y1="82" x2="672" y2="110" marker-end="url(#arr)"/>
+  <text x="672" y="128" class="mono small" text-anchor="middle">hi there</text>
+
+  <path class="line" d="M268,106 L268,184 L380,184" marker-end="url(#arr)"/>
+  <text x="276" y="150" class="tiny muted">no "."</text>
+  <rect class="box" x="382" y="168" width="250" height="32" rx="6"/>
+  <text x="507" y="189" class="mono tiny" text-anchor="middle">Error: SQL is not supported yet.</text>
+  <text x="382" y="220" class="tiny muted">In Phase 4 this branch goes to the SQL parser instead.</text>
+</svg>
+<figcaption><b>Figure 5.</b> One line through the REPL. Each lecture <em>registers</em> a new command; the REPL core never changes.</figcaption>
+</figure>
+
+<ul>
+  <li><strong>Commands live in a table.</strong> Lecture 0.2 adds <code>.hexdump</code>, 1.1 adds <code>.page</code>, and so on.</li>
+  <li><strong>Logic is separate from the terminal.</strong> <code>handle_line</code> takes a line and writes to any output stream. Tests drive it with plain strings and never need a real terminal.</li>
+</ul>
+
+<h3>4.3 Project layout</h3>
+<div class="code"><div class="code-title">mkown-sql-db/</div><pre><code>Makefile               ← short commands: make, make test, make run   (given)
+CMakeLists.txt         ← the real build description                  (given)
+CMakePresets.json      ← "debug" and "release" setups                (given)
+.gitignore                                                            (given)
+src/
+  CMakeLists.txt       ← one library per module + the mkdb program    (given)
+  main.cpp             ← mkdb's entry point                           (given)
+  repl/
+    repl.h             ← the interface                                (given)
+    repl.cpp           ← YOUR implementation
+tests/
+  CMakeLists.txt                                                      (given)
+  repl_test.cpp        ← the acceptance tests                         (given)
+lectures/              ← these pages
+.war-rooms/            ← the course plan and decisions</code></pre></div>
+<p>Each later module gets its own folder under <code>src/</code> and its own library: <code>src/storage/</code>, <code>src/index/</code>, <code>src/sql/</code>…</p>
+
+<h3>4.4 The interface: <code>src/repl/repl.h</code></h3>
+<p>Read the comments: they are the specification. The tests in section 6 check exactly what they say.</p>
+<div class="code"><div class="code-title">src/repl/repl.h</div><pre><code>#pragma once
+
+#include &lt;functional&gt;
+#include &lt;iosfwd&gt;
+#include &lt;map&gt;
+#include &lt;string&gt;
+#include &lt;string_view&gt;
+#include &lt;vector&gt;
+
+namespace mkdb {
+
+<span class="c">// What the REPL should do after handling one line.</span>
+enum class Action {
+    Continue,  <span class="c">// keep reading lines</span>
+    Exit,      <span class="c">// stop the REPL</span>
+};
+
+<span class="c">// A dot-command handler.</span>
+<span class="c">//   args: the words after the command name (".echo a b" -&gt; {"a", "b"}).</span>
+<span class="c">//   out:  where to write the command's output.</span>
+<span class="c">// Returns what the REPL should do next.</span>
+using CommandHandler =
+    std::function&lt;Action(const std::vector&lt;std::string&gt;&amp; args, std::ostream&amp; out)&gt;;
+
+<span class="c">// Split a line into words separated by spaces or tabs.</span>
+<span class="c">// Leading, trailing and repeated whitespace is ignored.</span>
+<span class="c">//   split_words("  .help  foo\tbar ") -&gt; {".help", "foo", "bar"}</span>
+<span class="c">//   split_words("   ")                -&gt; {}</span>
+std::vector&lt;std::string&gt; split_words(std::string_view line);
+
+class Repl {
+public:
+    <span class="c">// Creates a REPL with the built-in commands already registered:</span>
+    <span class="c">//   .help  prints every command, one per line, sorted by name, as "&lt;name&gt;  &lt;help&gt;".</span>
+    <span class="c">//   .exit  returns Action::Exit.</span>
+    Repl();
+
+    <span class="c">// A Repl must not be copied or moved: the built-in commands may keep a</span>
+    <span class="c">// pointer to this object (see the C++ corner). Deleting these makes the</span>
+    <span class="c">// compiler reject any copy or move.</span>
+    Repl(const Repl&amp;) = delete;
+    Repl&amp; operator=(const Repl&amp;) = delete;
+    Repl(Repl&amp;&amp;) = delete;
+    Repl&amp; operator=(Repl&amp;&amp;) = delete;
+
+    <span class="c">// Add a dot-command, or replace one with the same name.</span>
+    <span class="c">// `name` includes the dot, e.g. ".hexdump". `help` is a one-line description.</span>
+    void register_command(std::string name, std::string help, CommandHandler handler);
+
+    <span class="c">// Handle one line of input and write any output to `out`:</span>
+    <span class="c">//   - blank line          -&gt; no output, Continue.</span>
+    <span class="c">//   - known dot-command   -&gt; run its handler with the remaining words; return its Action.</span>
+    <span class="c">//   - unknown dot-command -&gt; "Error: unknown command '&lt;name&gt;'. Type .help for the list.\n", Continue.</span>
+    <span class="c">//   - anything else (SQL) -&gt; "Error: SQL is not supported yet.\n", Continue.</span>
+    Action handle_line(std::string_view line, std::ostream&amp; out);
+
+    <span class="c">// The loop: print the prompt "mkdb&gt; ", read one line, handle it; repeat.</span>
+    <span class="c">//   - Stops right after a command returns Action::Exit (no newline printed).</span>
+    <span class="c">//   - Stops at end of input (Ctrl-D in a terminal), printing "\n" first</span>
+    <span class="c">//     so the user's shell prompt starts on a fresh line.</span>
+    void run(std::istream&amp; in, std::ostream&amp; out);
+
+private:
+    struct Command {
+        std::string help;
+        CommandHandler handler;
+    };
+    <span class="c">// std::map keeps keys sorted, so .help lists commands in order for free.</span>
+    std::map&lt;std::string, Command&gt; commands_;
+};
+
+}  <span class="c">// namespace mkdb</span></code></pre></div>
+
+<!-- ====================================================== 5 -->
+<h2 id="cpp"><span class="num">5</span>C++ corner</h2>
+<p>Only the C++ this lecture needs. Skim it now; come back while you code.</p>
+
+<h3>5.1 How a C++ program gets built</h3>
+
+<figure class="diagram">
+<svg viewBox="0 0 760 190" role="img" aria-label="Compile each .cpp file into an object file, then link">
+  <g class="small" text-anchor="middle">
+    <text x="104" y="14" class="tiny muted">source files</text>
+    <text x="330" y="14" class="tiny muted">1. preprocess + 2. compile</text>
+    <text x="560" y="14" class="tiny muted">3. link</text>
+  </g>
+  <rect class="l1" x="6" y="24" width="196" height="34" rx="5"/><text x="104" y="46" class="mono small" text-anchor="middle">repl.cpp + repl.h</text>
+  <rect class="l1" x="6" y="74" width="196" height="34" rx="5"/><text x="104" y="96" class="mono small" text-anchor="middle">main.cpp + repl.h</text>
+  <rect class="l1" x="6" y="124" width="196" height="34" rx="5"/><text x="104" y="146" class="mono small" text-anchor="middle">repl_test.cpp + repl.h</text>
+
+  <line class="line" x1="202" y1="41" x2="248" y2="41" marker-end="url(#arr)"/>
+  <line class="line" x1="202" y1="91" x2="248" y2="91" marker-end="url(#arr)"/>
+  <line class="line" x1="202" y1="141" x2="248" y2="141" marker-end="url(#arr)"/>
+
+  <rect class="l2" x="250" y="24" width="160" height="34" rx="5"/><text x="330" y="46" class="mono small" text-anchor="middle">libmkdb_repl.a</text>
+  <rect class="l2" x="250" y="74" width="160" height="34" rx="5"/><text x="330" y="96" class="mono small" text-anchor="middle">main.o</text>
+  <rect class="l2" x="250" y="124" width="160" height="34" rx="5"/><text x="330" y="146" class="mono small" text-anchor="middle">repl_test.o</text>
+  <rect class="box" x="440" y="150" width="110" height="30" rx="5"/><text x="495" y="170" class="small" text-anchor="middle">GoogleTest</text>
+
+  <path class="line" d="M410,41 L470,41 L470,66 L568,66"   marker-end="url(#arr)"/>
+  <path class="line" d="M410,91 L568,91"                   marker-end="url(#arr)"/>
+  <path class="line" d="M470,41 L470,128 L568,128"         marker-end="url(#arr)"/>
+  <path class="line" d="M410,141 L568,141"                 marker-end="url(#arr)"/>
+  <path class="line" d="M550,165 L560,165 L560,152 L568,152" marker-end="url(#arr)"/>
+
+  <rect class="l3" x="570" y="56" width="170" height="44" rx="5"/><text x="655" y="83" class="mono small bold" text-anchor="middle">mkdb</text>
+  <rect class="l3" x="570" y="118" width="170" height="44" rx="5"/><text x="655" y="145" class="mono small bold" text-anchor="middle">mkdb_tests</text>
+</svg>
+<figcaption><b>Figure 6.</b> Each <code>.cpp</code> compiles on its own. The linker joins the pieces. The REPL library is shared by the program and the tests.</figcaption>
+</figure>
+
+<ol>
+  <li><strong>Preprocess.</strong> <code>#include "x.h"</code> literally pastes that file's text in. <code>#pragma once</code> stops a header from being pasted twice into the same file.</li>
+  <li><strong>Compile.</strong> Each <code>.cpp</code> (with its pasted headers) becomes an <strong>object file</strong> (<code>.o</code>) on its own. A library like <code>libmkdb_repl.a</code> is a bundle of object files.</li>
+  <li><strong>Link.</strong> Object files and libraries are joined into a program.</li>
+</ol>
+<p>So <strong>headers declare</strong> ("a function <code>split_words</code> exists, with this signature") and <strong><code>.cpp</code> files define</strong> it (the body). Each body must be defined exactly once:</p>
+<ul>
+  <li>Two definitions → <code>multiple definition of …</code> when linking.</li>
+  <li>None → <code>undefined reference to …</code> when linking.</li>
+</ul>
+
+<h3>5.2 Make and CMake</h3>
+<ul>
+  <li><strong>CMake</strong> describes <em>what</em> to build. It doesn't compile anything itself. It generates files for <strong>Ninja</strong>, a fast tool that runs the compiler. You'll rarely touch Ninja directly.</li>
+  <li><strong>Target</strong>: something to build. <code>add_library(mkdb_repl repl/repl.cpp)</code> creates a library, and <code>add_executable(mkdb main.cpp)</code> a program.</li>
+  <li><strong><code>target_link_libraries(A PRIVATE B)</code></strong>: A uses B. CMake passes B's include folders and link flags to A for you.</li>
+  <li><strong><code>PUBLIC</code> vs <code>PRIVATE</code></strong>: <code>PUBLIC</code> settings also apply to whoever links you. <code>PRIVATE</code> ones apply only to you.</li>
+  <li><strong>Presets</strong> (<code>CMakePresets.json</code>): named setups, so one word (<code>debug</code>) stands for five flags.</li>
+  <li><strong>FetchContent</strong>: downloads a dependency (GoogleTest) the first time you configure, and builds it with your project.</li>
+  <li><strong>The Makefile</strong> is just shortcuts over the CMake commands. A Make rule is <code>target: dependencies</code> followed by commands. The command lines <strong>must start with a Tab character</strong>, not spaces. That's the most common Makefile error ("missing separator").</li>
+</ul>
+
+<h3>5.3 <code>std::string</code> vs <code>std::string_view</code></h3>
+<ul>
+  <li><code>std::string</code> <strong>owns</strong> its characters: it allocates memory, and frees it when destroyed.</li>
+  <li><code>std::string_view</code> is just a <strong>pointer + length</strong> looking at characters someone else owns. It's cheap to pass around, which is why <code>handle_line</code> takes one.</li>
+</ul>
+<div class="callout pitfall">
+  <span class="label">Pitfall: a view must not outlive what it looks at</span>
+<div class="code"><pre><code>std::string_view bad() {
+    std::string s = "hello";
+    return s;   <span class="c">// s is destroyed here; the returned view points at freed memory</span>
+}</code></pre></div>
+  <p>AddressSanitizer reports this as <code>stack-use-after-return</code> or <code>heap-use-after-free</code>. Rule: take <code>string_view</code> as a <em>parameter</em>; return or store a <code>std::string</code>.</p>
+</div>
+
+<h3>5.4 Containers: <code>std::vector</code> and <code>std::map</code></h3>
+<ul>
+  <li><code>std::vector&lt;T&gt;</code>: a growable array. <code>v.push_back(x)</code>, <code>v.size()</code>, <code>v[i]</code>. You can build one from a range: <code>std::vector&lt;std::string&gt; rest(v.begin() + 1, v.end());</code></li>
+  <li><code>std::map&lt;K, V&gt;</code>: key → value, <strong>kept sorted by key</strong>. <code>m.find(k)</code> returns an <em>iterator</em> (a position in the map). If <code>k</code> is missing, it equals <code>m.end()</code>. <code>m[k] = v</code> inserts or overwrites.</li>
+  <li>Loop over a map with <code>for (const auto&amp; [name, cmd] : commands_)</code>. The <code>[name, cmd]</code> part is a <em>structured binding</em>: it splits each key/value pair into two names.</li>
+</ul>
+
+<h3>5.5 <code>enum class</code></h3>
+<p><code>enum class Action { Continue, Exit };</code> makes a new type. You must write <code>Action::Exit</code>, and it never silently turns into an <code>int</code>. The old plain <code>enum</code> allows both, which hides bugs. Always use <code>enum class</code>.</p>
+
+<h3>5.6 Lambdas and <code>std::function</code></h3>
+<p>A <strong>lambda</strong> is a function written inline:</p>
+<div class="code"><pre><code>auto square = [](int x) { return x * x; };
+square(4);   <span class="c">// 16</span></code></pre></div>
+<p>The <code>[...]</code> part is the <strong>capture list</strong>: the outside variables the lambda can use.</p>
+<ul>
+  <li><code>[]</code> captures nothing.</li>
+  <li><code>[&amp;count]</code> uses the outside <code>count</code> by reference.</li>
+  <li><code>[this]</code> captures the current object, so the lambda can use its members, like <code>commands_</code>.</li>
+</ul>
+<p><code>std::function&lt;Action(const std::vector&lt;std::string&gt;&amp;, std::ostream&amp;)&gt;</code> is a variable that can hold <em>any</em> callable with that signature: a lambda, a plain function, and so on. That's how one table stores many different handlers.</p>
+
+<div class="callout pitfall">
+  <span class="label">Pitfall: why <code>Repl</code> can't be copied</span>
+  <p>If the <code>.help</code> handler is a lambda capturing <code>[this]</code>, it stores the <em>address</em> of the <code>Repl</code> that created it. Copy that <code>Repl</code>, and the copy's <code>.help</code> still points at the <em>original</em>. Destroy the original, and that pointer dangles. Writing <code>= delete</code> on copy and move turns this runtime bug into a compile error.</p>
+  <p>Another valid design: don't register <code>.help</code> and <code>.exit</code> at all; check for them directly inside <code>handle_line</code>. Your choice.</p>
+</div>
+
+<h3>5.7 Streams</h3>
+<ul>
+  <li><code>std::istream</code> / <code>std::ostream</code> are abstract input and output. <code>std::cin</code> and <code>std::cout</code> are the terminal. <code>std::istringstream</code> and <code>std::ostringstream</code> read from and write to a string; the tests use them to fake a terminal.</li>
+  <li><code>std::getline(in, line)</code> reads one line into a <code>std::string</code>. It returns the stream, which tests as <code>false</code> at end of input: <code>while (std::getline(in, line)) { … }</code>.</li>
+  <li><code>iss &gt;&gt; word</code> reads one whitespace-separated word. Put the line in a <code>std::istringstream</code>, loop on <code>iss &gt;&gt; word</code>, and you have <code>split_words</code>.</li>
+  <li>The header includes <code>&lt;iosfwd&gt;</code>, which only <em>declares</em> the stream types. That's enough for <code>std::ostream&amp;</code> parameters and keeps the header light. In the <code>.cpp</code>, include <code>&lt;istream&gt;</code>, <code>&lt;ostream&gt;</code> and <code>&lt;sstream&gt;</code>, where you actually use them.</li>
+  <li><code>out &lt;&lt; std::flush</code> pushes buffered output to the screen right away. Do it after printing the prompt, so <code>mkdb&gt; </code> appears before the program waits for input.</li>
+</ul>
+
+<h3>5.8 GoogleTest in one minute</h3>
+<div class="code"><pre><code>TEST(SuiteName, TestName) {
+    EXPECT_EQ(actual, expected);   <span class="c">// on failure: report it, keep going</span>
+    ASSERT_TRUE(condition);        <span class="c">// on failure: report it, stop this test</span>
+}</code></pre></div>
+<p><code>gtest_discover_tests</code> (in <code>tests/CMakeLists.txt</code>) registers every <code>TEST</code> with <code>ctest</code>, which <code>make test</code> runs.</p>
+
+<h3>5.9 Sanitizers</h3>
+<p>The debug build compiles with <code>-fsanitize=address,undefined</code>:</p>
+<ul>
+  <li><strong>AddressSanitizer (ASan)</strong> stops the program at the exact line of an out-of-bounds access or a use-after-free, and prints a stack trace.</li>
+  <li><strong>UBSan</strong> reports undefined behavior, such as signed integer overflow or misaligned reads.</li>
+</ul>
+<p>Without them, these bugs silently corrupt memory, which is lethal in a database that handles raw bytes all day. They slow the program about 2×, so the release build turns them off.</p>
+
+<!-- ====================================================== 6 -->
+<h2 id="hands-on"><span class="num">6</span>Hands-on</h2>
+
+<div class="callout tip">
+  <span class="label">How this works</span>
+  <p>Type the given files in. Typing them beats pasting: you notice what each line does. Then write <code>src/repl/repl.cpp</code> yourself until every test passes. Stuck for more than ~20 minutes? Ask me, and say what you tried.</p>
+</div>
+
+<h3>Step 1: the build files (given)</h3>
+<div class="code"><div class="code-title">Makefile</div><pre><code><span class="c"># Short commands for everyday work. CMake does the real build;</span>
+<span class="c"># this file only saves typing. Run `make help` to list them.</span>
+
+PRESET ?= debug
+
+.PHONY: all build test run release clean help
+
+all: build
+
+<span class="c"># Configure only once: the build.ninja file exists after the first run.</span>
+build/$(PRESET)/build.ninja:
+	cmake --preset $(PRESET)
+
+build: build/$(PRESET)/build.ninja
+	cmake --build --preset $(PRESET)
+
+test: build
+	ctest --preset $(PRESET)
+
+run: build
+	./build/$(PRESET)/src/mkdb
+
+release:
+	$(MAKE) build PRESET=release
+
+clean:
+	rm -rf build
+
+help:
+	@echo "make          build (debug, with sanitizers)"
+	@echo "make test     build and run all tests"
+	@echo "make run      build and start mkdb"
+	@echo "make release  optimized build, no sanitizers"
+	@echo "make clean    delete the build folder"</code></pre></div>
+<p>Each indented line in the Makefile starts with a <strong>Tab</strong>.</p>
+<div class="code"><div class="code-title">CMakeLists.txt</div><pre><code>cmake_minimum_required(VERSION 3.28)
+project(mkdb LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)          <span class="c"># plain C++23, no GNU extensions</span>
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)  <span class="c"># lets editors understand the code</span>
+
+option(MKDB_SANITIZE "Build with AddressSanitizer and UBSan" OFF)
+if(MKDB_SANITIZE)
+  add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
+  add_link_options(-fsanitize=address,undefined)
+endif()
+
+<span class="c"># GoogleTest, downloaded once at configure time.</span>
+include(FetchContent)
+FetchContent_Declare(
+  googletest
+  URL https://github.com/google/googletest/archive/refs/tags/v1.17.0.tar.gz
+  DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+)
+FetchContent_MakeAvailable(googletest)
+
+<span class="c"># Warnings for our code (added after GoogleTest so they don't apply to it).</span>
+add_compile_options(-Wall -Wextra -Wpedantic)
+
+enable_testing()
+add_subdirectory(src)
+add_subdirectory(tests)</code></pre></div>
+<div class="code"><div class="code-title">CMakePresets.json</div><pre><code>{
+  "version": 6,
+  "configurePresets": [
+    {
+      "name": "debug",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/debug",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "MKDB_SANITIZE": "ON" }
+    },
+    {
+      "name": "release",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/release",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
+    }
+  ],
+  "buildPresets": [
+    { "name": "debug", "configurePreset": "debug" },
+    { "name": "release", "configurePreset": "release" }
+  ],
+  "testPresets": [
+    { "name": "debug", "configurePreset": "debug", "output": { "outputOnFailure": true } },
+    { "name": "release", "configurePreset": "release", "output": { "outputOnFailure": true } }
+  ]
+}</code></pre></div>
+<div class="code"><div class="code-title">src/CMakeLists.txt</div><pre><code><span class="c"># The REPL module: a library other code can link against.</span>
+add_library(mkdb_repl repl/repl.cpp)
+<span class="c"># PUBLIC: anyone linking mkdb_repl can write #include "repl/repl.h"</span>
+target_include_directories(mkdb_repl PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+
+<span class="c"># The mkdb program.</span>
+add_executable(mkdb main.cpp)
+target_link_libraries(mkdb PRIVATE mkdb_repl)</code></pre></div>
+<div class="code"><div class="code-title">tests/CMakeLists.txt</div><pre><code>include(GoogleTest)
+add_executable(mkdb_tests repl_test.cpp)
+target_link_libraries(mkdb_tests PRIVATE mkdb_repl GTest::gtest_main)
+gtest_discover_tests(mkdb_tests)</code></pre></div>
+<div class="code"><div class="code-title">.gitignore</div><pre><code><span class="c"># Build output</span>
+build/
+
+<span class="c"># SQLite side files the war room creates while it is open</span>
+*.db-wal
+*.db-shm</code></pre></div>
+
+<h3>Step 2: the header, the program and the tests (given)</h3>
+<p><code>src/repl/repl.h</code>: from section 4.4. Then:</p>
+<div class="code"><div class="code-title">src/main.cpp</div><pre><code>#include "repl/repl.h"
+
+#include &lt;iostream&gt;
+
+int main() {
+    mkdb::Repl repl;
+    repl.run(std::cin, std::cout);
+    return 0;
+}</code></pre></div>
+<div class="code"><div class="code-title">tests/repl_test.cpp</div><pre><code>#include "repl/repl.h"
+
+#include &lt;gtest/gtest.h&gt;
+
+#include &lt;sstream&gt;
+#include &lt;string&gt;
+#include &lt;vector&gt;
+
+using mkdb::Action;
+using mkdb::Repl;
+
+namespace {
+
+<span class="c">// A test command that prints its arguments back, separated by one space.</span>
+Action echo(const std::vector&lt;std::string&gt;&amp; args, std::ostream&amp; out) {
+    for (std::size_t i = 0; i &lt; args.size(); ++i) {
+        if (i &gt; 0) out &lt;&lt; ' ';
+        out &lt;&lt; args[i];
+    }
+    out &lt;&lt; '\n';
+    return Action::Continue;
+}
+
+}  <span class="c">// namespace</span>
+
+TEST(SplitWords, SplitsOnSpacesAndTabs) {
+    EXPECT_EQ(mkdb::split_words("  .help   foo\tbar "),
+              (std::vector&lt;std::string&gt;{".help", "foo", "bar"}));
+}
+
+TEST(SplitWords, BlankLineHasNoWords) {
+    EXPECT_TRUE(mkdb::split_words("").empty());
+    EXPECT_TRUE(mkdb::split_words("  \t  ").empty());
+}
+
+TEST(Repl, BlankLineDoesNothing) {
+    Repl repl;
+    std::ostringstream out;
+    EXPECT_EQ(repl.handle_line("   ", out), Action::Continue);
+    EXPECT_EQ(out.str(), "");
+}
+
+TEST(Repl, ExitReturnsExit) {
+    Repl repl;
+    std::ostringstream out;
+    EXPECT_EQ(repl.handle_line(".exit", out), Action::Exit);
+}
+
+TEST(Repl, HelpListsBuiltinsSorted) {
+    Repl repl;
+    std::ostringstream out;
+    EXPECT_EQ(repl.handle_line(".help", out), Action::Continue);
+    const std::string text = out.str();
+    const auto exit_pos = text.find(".exit");
+    const auto help_pos = text.find(".help");
+    ASSERT_NE(exit_pos, std::string::npos);
+    ASSERT_NE(help_pos, std::string::npos);
+    EXPECT_LT(exit_pos, help_pos);  <span class="c">// sorted: .exit comes before .help</span>
+}
+
+TEST(Repl, HelpIncludesRegisteredCommands) {
+    Repl repl;
+    repl.register_command(".echo", "Print the arguments back", echo);
+    std::ostringstream out;
+    repl.handle_line(".help", out);
+    EXPECT_NE(out.str().find(".echo"), std::string::npos);
+    EXPECT_NE(out.str().find("Print the arguments back"), std::string::npos);
+}
+
+TEST(Repl, RegisteredCommandGetsItsArguments) {
+    Repl repl;
+    repl.register_command(".echo", "Print the arguments back", echo);
+    std::ostringstream out;
+    EXPECT_EQ(repl.handle_line("  .echo   hello\tworld ", out), Action::Continue);
+    EXPECT_EQ(out.str(), "hello world\n");
+}
+
+TEST(Repl, RegisteringTheSameNameReplacesTheCommand) {
+    Repl repl;
+    repl.register_command(".x", "first", [](const auto&amp;, std::ostream&amp; out) {
+        out &lt;&lt; "first\n";
+        return Action::Continue;
+    });
+    repl.register_command(".x", "second", [](const auto&amp;, std::ostream&amp; out) {
+        out &lt;&lt; "second\n";
+        return Action::Continue;
+    });
+    std::ostringstream out;
+    repl.handle_line(".x", out);
+    EXPECT_EQ(out.str(), "second\n");
+}
+
+TEST(Repl, UnknownCommandIsAnError) {
+    Repl repl;
+    std::ostringstream out;
+    EXPECT_EQ(repl.handle_line(".nope", out), Action::Continue);
+    EXPECT_EQ(out.str(), "Error: unknown command '.nope'. Type .help for the list.\n");
+}
+
+TEST(Repl, SqlIsNotSupportedYet) {
+    Repl repl;
+    std::ostringstream out;
+    EXPECT_EQ(repl.handle_line("SELECT 1;", out), Action::Continue);
+    EXPECT_EQ(out.str(), "Error: SQL is not supported yet.\n");
+}
+
+TEST(Repl, RunStopsRightAfterExit) {
+    Repl repl;
+    std::istringstream in(".exit\n.help\n");
+    std::ostringstream out;
+    repl.run(in, out);
+    EXPECT_EQ(out.str(), "mkdb&gt; ");  <span class="c">// .help after .exit never runs</span>
+}
+
+TEST(Repl, RunStopsAtEndOfInput) {
+    Repl repl;
+    std::istringstream in("");
+    std::ostringstream out;
+    repl.run(in, out);
+    EXPECT_EQ(out.str(), "mkdb&gt; \n");
+}
+
+TEST(Repl, RunHandlesSeveralLines) {
+    Repl repl;
+    repl.register_command(".echo", "Print the arguments back", echo);
+    std::istringstream in(".echo a\n\n.echo b c\n");
+    std::ostringstream out;
+    repl.run(in, out);
+    EXPECT_EQ(out.str(), "mkdb&gt; a\nmkdb&gt; mkdb&gt; b c\nmkdb&gt; \n");
+}</code></pre></div>
+<p>In the <code>RegisteringTheSameName…</code> test, <code>const auto&amp;</code> in the lambda's parameters makes a <em>generic lambda</em>: the compiler works out the type when it is called. Handy in tests, not needed in your code.</p>
+
+<h3>Step 3: write <code>src/repl/repl.cpp</code> (your part)</h3>
+<p>Define everything declared in <code>repl.h</code>, inside <code>namespace mkdb { … }</code>. Hints, not code:</p>
+<ul>
+  <li><strong><code>split_words</code></strong>: put the line in a <code>std::istringstream</code>, read words with <code>&gt;&gt;</code> in a loop, <code>push_back</code> each one. The stream needs a <code>std::string</code>, so build one from the view: <code>std::string(line)</code>.</li>
+  <li><strong>Constructor</strong>: register <code>.exit</code> (returns <code>Action::Exit</code>) and <code>.help</code> (loops over <code>commands_</code>, prints <code>name  help</code> per line). <code>.help</code> needs <code>[this]</code>.</li>
+  <li><strong><code>register_command</code></strong>: one line with <code>commands_[name] = …</code>.</li>
+  <li><strong><code>handle_line</code></strong>: split. No words → <code>Continue</code>. First word doesn't start with <code>.</code> → the SQL error. Otherwise <code>find</code> it. Missing → the unknown-command error. Found → build the args from words 2…n and call the handler.</li>
+  <li><strong><code>run</code></strong>: loop: print the prompt and flush, <code>getline</code>. At end of input, print <code>"\n"</code> and return. If <code>handle_line</code> returns <code>Exit</code>, return.</li>
+</ul>
+<div class="callout note">
+  <span class="label">Errors you'll likely see</span>
+  <ul>
+    <li><code>undefined reference to mkdb::Repl::…</code>: declared in the header but not defined in the <code>.cpp</code>, or the signature doesn't match exactly. Check you're inside <code>namespace mkdb</code>.</li>
+    <li>A wall of template errors around <code>std::function</code>: a lambda's parameters or return type don't match <code>CommandHandler</code>. Read only the <em>first</em> error.</li>
+    <li><code>Makefile: *** missing separator</code>: a command line starts with spaces instead of a Tab.</li>
+  </ul>
+</div>
+
+<h3>Step 4: build, test, run</h3>
+<div class="code"><div class="code-title">terminal</div><pre><code>make test     <span class="c"># first run downloads GoogleTest, so it needs internet once</span>
+make run</code></pre></div>
+
+<h3>Step 5 (optional, 5 min): watch ASan catch a bug</h3>
+<p>Add this to <code>main()</code> temporarily, run <code>make run</code>, read the report, then delete it:</p>
+<div class="code"><pre><code>std::vector&lt;int&gt; v(3);
+v.data()[3] = 1;   <span class="c">// one element past the end</span></code></pre></div>
+<p>The report names the file, the line, and <code>heap-buffer-overflow</code>. You'll be glad of this in Phase 1.</p>
+
+<h3>Done when</h3>
+<ul class="checklist">
+  <li><code>make test</code> passes all 13 tests, with no sanitizer reports.</li>
+  <li><code>make run</code> works: <code>.help</code> lists the commands, <code>.exit</code> quits, Ctrl-D quits cleanly, <code>SELECT 1;</code> prints the not-supported error.</li>
+  <li>Everything is committed to git, <code>lectures/</code> and <code>.war-rooms/</code> included.</li>
+</ul>
+
+<!-- ====================================================== 7 -->
+<h2 id="see-it"><span class="num">7</span>See it</h2>
+
+<h3>Your skeleton</h3>
+<div class="code"><div class="code-title">terminal</div><pre><code>$ make run
+mkdb&gt; .help
+.exit  Exit mkdb
+.help  List all commands
+mkdb&gt; SELECT 1;
+Error: SQL is not supported yet.
+mkdb&gt; .exit</code></pre></div>
+
+<h3>Two real executors, side by side</h3>
+<p>This makes section 3.2 concrete. Install SQLite's shell (<code>sudo apt install sqlite3</code>) and ask it to <code>EXPLAIN</code> our example query:</p>
+<div class="code"><div class="code-title">terminal</div><pre><code>sqlite3 :memory: "CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT); EXPLAIN SELECT name FROM users WHERE id = 42;"</code></pre></div>
+<p>You get a numbered list of instructions: SQLite's bytecode program. Now PostgreSQL, using Docker:</p>
+<div class="code"><div class="code-title">terminal</div><pre><code>docker run --rm -d --name pg -e POSTGRES_PASSWORD=pg postgres:17
+sleep 3
+docker exec pg psql -U postgres -c "CREATE TABLE users(id int PRIMARY KEY, name text);" -c "EXPLAIN SELECT name FROM users WHERE id = 42;"
+docker stop pg</code></pre></div>
+<p>You get a <em>tree</em> of plan nodes, with an <code>Index Scan</code>. Same query, two executor designs. Ours will look like PostgreSQL's.</p>
+
+<!-- ====================================================== 8 -->
+<h2 id="check"><span class="num">8</span>Check yourself</h2>
+<p>Answer in your own words, then ask me to check them.</p>
+<ol class="questions">
+  <li>Walk <code>UPDATE users SET name = 'x' WHERE id = 42</code> down the stack. Which layers does it touch that the <code>SELECT</code> didn't?</li>
+  <li>PostgreSQL needs shared memory between its processes; SQLite needs none. Why?</li>
+  <li>SQLite's <code>EXPLAIN</code> prints a list; PostgreSQL's prints a tree. What does that tell you about each executor?</li>
+  <li>The operating system already caches file pages in RAM. Why would a database build its own buffer pool anyway? (Guess now; lecture 1.2 answers it.)</li>
+  <li>In InnoDB, a lookup through a secondary index can walk <em>two</em> B+trees. Why? What does our design (heap + separate indexes) do instead?</li>
+  <li>Why does <code>Repl</code> delete its copy constructor? What bug would happen without that?</li>
+</ol>
+
+<!-- ====================================================== 9 -->
+<h2 id="reading"><span class="num">9</span>Further reading</h2>
+<ul>
+  <li><strong>SQLite, "Architecture of SQLite"</strong>: <a href="https://www.sqlite.org/arch.html">sqlite.org/arch.html</a>. Short; read it all.</li>
+  <li><strong>PostgreSQL docs, chapter "Overview of PostgreSQL Internals"</strong>: <a href="https://www.postgresql.org/docs/current/overview.html">postgresql.org/docs/current/overview.html</a>. Read the first six sections, a few pages each.</li>
+  <li><strong>Hellerstein, Stonebraker, Hamilton, "Architecture of a Database System"</strong> (2007): <a href="https://dsf.berkeley.edu/papers/fntdb07-architecture.pdf">PDF</a>. Read §1 and §2 (process models) now; keep §4–§6 for later phases.</li>
+  <li><strong>CMU 15-445/645, lecture 01</strong>: <a href="https://15445.courses.cs.cmu.edu/">15445.courses.cs.cmu.edu</a>. The course-overview slides show this same layer stack.</li>
+  <li><strong>InnoDB architecture</strong>: <a href="https://dev.mysql.com/doc/refman/8.4/en/innodb-architecture.html">dev.mysql.com</a>.</li>
+  <li><strong>"Let's Build a Simple Database"</strong> (cstack), part 1: <a href="https://cstack.github.io/db_tutorial/">cstack.github.io/db_tutorial</a>. A SQLite clone in C that also starts with a REPL. Nice to compare with ours.</li>
+</ul>
+
+<nav class="pager">
+  <a class="prev" href="../index.html"><span class="dir">← Course</span><span class="title">All lectures</span></a>
+  <span class="next"><span class="dir">Next →</span><span class="title">0.2 Files, pages and the OS (coming)</span></span>
+</nav>
+
+</main>
+</div>
+
+<script src="../assets/lecture.js"></script>
+</body>
+</html>

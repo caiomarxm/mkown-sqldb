@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>mkdb — Build a database to learn how databases work</title>
+<link rel="stylesheet" href="assets/lecture.css">
+</head>
+<body class="index">
+
+<header class="topbar">
+  <a class="brand" href="index.html">mk<span>db</span></a>
+  <span class="crumb">/ course</span>
+</header>
+
+<div class="layout" style="grid-template-columns: 1fr;">
+<main>
+
+  <div class="lecture-header">
+    <p class="eyebrow">Course</p>
+    <h1>Build a database to learn how databases work</h1>
+    <p class="subtitle">A small SQL database in C++, built one layer at a time. Each lecture explains one idea, shows how SQLite, PostgreSQL and MySQL do it, and ends with a part you build and can see working.</p>
+    <div class="meta">
+      <span class="pill">39 core lectures + 3 stretch</span>
+      <span class="pill">C++23 · CMake · GoogleTest</span>
+      <span class="pill">~6–9 months at 1–2 lectures a week</span>
+    </div>
+  </div>
+
+  <figure class="diagram">
+    <svg viewBox="0 0 760 300" role="img" aria-label="The layers of the database and which phase builds each one">
+      <g class="small">
+        <rect class="l1" x="20" y="10"  width="520" height="44" rx="6"/>
+        <text x="36" y="37" class="bold">SQL front-end</text>
+        <text x="200" y="37" class="muted small">lexer · parser · binder · planner · optimizer</text>
+        <text x="560" y="37" class="t1 bold">Phases 4, 5</text>
+
+        <rect class="l2" x="20" y="64"  width="520" height="44" rx="6"/>
+        <text x="36" y="91" class="bold">Execution</text>
+        <text x="200" y="91" class="muted small">scans · filters · joins · sorting · grouping</text>
+        <text x="560" y="91" class="t2 bold">Phase 3</text>
+
+        <rect class="l3" x="20" y="118" width="255" height="44" rx="6"/>
+        <text x="36" y="145" class="bold">Tables &amp; indexes</text>
+        <rect class="l3" x="285" y="118" width="255" height="44" rx="6"/>
+        <text x="301" y="145" class="bold">Transactions</text>
+        <text x="560" y="145" class="t3 bold">Phases 1, 2, 7</text>
+
+        <rect class="l4" x="20" y="172" width="255" height="44" rx="6"/>
+        <text x="36" y="199" class="bold">Buffer pool</text>
+        <rect class="l4" x="285" y="172" width="255" height="44" rx="6"/>
+        <text x="301" y="199" class="bold">Write-ahead log</text>
+        <text x="560" y="199" class="t4 bold">Phases 1, 6</text>
+
+        <rect class="l5" x="20" y="226" width="520" height="44" rx="6"/>
+        <text x="36" y="253" class="bold">Disk manager → the .db file</text>
+        <text x="560" y="253" class="t5 bold">Phase 0</text>
+      </g>
+      <text x="20" y="292" class="muted tiny">Phase 8 puts a network server on top; Phase 9 copies it across machines.</text>
+    </svg>
+    <figcaption><b>The map.</b> We build bottom-up, but the <code>mkdb</code> shell runs from lecture 0.1 and gains a new part with every lecture.</figcaption>
+  </figure>
+
+  <section class="phase">
+    <h2>Phase 0 — Foundations</h2>
+    <p class="goal">The walking skeleton: build, tests, the <code>mkdb</code> shell, reading and writing pages.</p>
+    <ol>
+      <li><span class="no">0.1</span><span class="name"><a href="phase-0/01-anatomy-of-a-dbms.html">Anatomy of a DBMS, and the walking skeleton</a></span><span class="status ready">ready</span></li>
+      <li><span class="no">0.2</span><span class="name">Files, pages and the OS — <code>DiskManager</code></span><span class="status planned">planned</span></li>
+      <li><span class="no">0.3</span><span class="name">Bytes on disk — encoding, varints, checksums</span><span class="status planned">planned</span></li>
+    </ol>
+    <p class="milestone"><b>Milestone:</b> <code>mkdb</code> opens a .db file, allocates pages, dumps them.</p>
+  </section>
+
+  <section class="phase">
+    <h2>Phase 1 — Storage: tables on disk</h2>
+    <p class="goal">Rows stored in pages, pages cached in memory, a catalog that remembers your tables.</p>
+    <ol>
+      <li><span class="no">1.1</span><span class="name">Slotted pages</span><span class="status planned">planned</span></li>
+      <li><span class="no">1.2</span><span class="name">The buffer pool</span><span class="status planned">planned</span></li>
+      <li><span class="no">1.3</span><span class="name">Values, schemas and records</span><span class="status planned">planned</span></li>
+      <li><span class="no">1.4</span><span class="name">Heap files</span><span class="status planned">planned</span></li>
+      <li><span class="no">1.5</span><span class="name">The catalog and the file header</span><span class="status planned">planned</span></li>
+    </ol>
+    <p class="milestone"><b>Milestone:</b> create a table, insert rows, restart — the data is still there.</p>
+  </section>
+
+  <section class="phase">
+    <h2>Phase 2 — Indexes: on-disk B+trees</h2>
+    <p class="goal">Find any row among millions in a handful of page reads.</p>
+    <ol>
+      <li><span class="no">2.1</span><span class="name">Why B-trees</span><span class="status planned">planned</span></li>
+      <li><span class="no">2.2</span><span class="name">Node layout and key encoding</span><span class="status planned">planned</span></li>
+      <li><span class="no">2.3</span><span class="name">Search and insert</span><span class="status planned">planned</span></li>
+      <li><span class="no">2.4</span><span class="name">Delete</span><span class="status planned">planned</span></li>
+      <li><span class="no">2.5</span><span class="name">Range scans and bulk loading</span><span class="status planned">planned</span></li>
+      <li><span class="no">2.6</span><span class="name">How indexes and tables fit together</span><span class="status planned">planned</span></li>
+    </ol>
+    <p class="milestone"><b>Milestone:</b> 1M random inserts and deletes match <code>std::map</code>; the tree is drawn; it survives a restart.</p>
+  </section>
+
+  <section class="phase">
+    <h2>Phase 3 — Query execution</h2>
+    <p class="goal">Operators that pull rows from each other: the engine that answers queries.</p>
+    <ol>
+      <li><span class="no">3.1</span><span class="name">Execution models and expressions</span><span class="status planned">planned</span></li>
+      <li><span class="no">3.2</span><span class="name">Scans, filters, projections</span><span class="status planned">planned</span></li>
+      <li><span class="no">3.3</span><span class="name">Writes: insert, update, delete</span><span class="status planned">planned</span></li>
+      <li><span class="no">3.4</span><span class="name">Joins</span><span class="status planned">planned</span></li>
+      <li><span class="no">3.5</span><span class="name">Sorting and aggregation</span><span class="status planned">planned</span></li>
+    </ol>
+    <p class="milestone"><b>Milestone:</b> hand-built plans answer real queries; a plan printer.</p>
+  </section>
+
+  <section class="phase">
+    <h2>Phase 4 — SQL front-end</h2>
+    <p class="goal">Turn SQL text into a plan the engine can run.</p>
+    <ol>
+      <li><span class="no">4.1</span><span class="name">Lexing</span><span class="status planned">planned</span></li>
+      <li><span class="no">4.2</span><span class="name">Parsing to a syntax tree</span><span class="status planned">planned</span></li>
+      <li><span class="no">4.3</span><span class="name">Binding names to the catalog</span><span class="status planned">planned</span></li>
+      <li><span class="no">4.4</span><span class="name">Planning</span><span class="status planned">planned</span></li>
+    </ol>
+    <p class="milestone"><b>Milestone:</b> <code>mkdb</code> runs real SQL. It is a database.</p>
+  </section>
+
+  <section class="phase">
+    <h2>Phase 5 — Query optimization</h2>
+    <p class="goal">Pick the fast plan, not just a correct one.</p>
+    <ol>
+      <li><span class="no">5.1</span><span class="name">Rewrite rules</span><span class="status planned">planned</span></li>
+      <li><span class="no">5.2</span><span class="name">Statistics</span><span class="status planned">planned</span></li>
+      <li><span class="no">5.3</span><span class="name">Cost model and access paths</span><span class="status planned">planned</span></li>
+      <li><span class="no">5.4</span><span class="name">Join ordering</span><span class="status planned">planned</span></li>
+    </ol>
+    <p class="milestone"><b>Milestone:</b> <code>EXPLAIN ANALYZE</code> shows estimated vs actual rows.</p>
+  </section>
+
+  <section class="phase">
+    <h2>Phase 6 — Durability and recovery</h2>
+    <p class="goal">Survive a crash at any moment without losing committed data.</p>
+    <ol>
+      <li><span class="no">6.1</span><span class="name">The failure model</span><span class="status planned">planned</span></li>
+      <li><span class="no">6.2</span><span class="name">The write-ahead log</span><span class="status planned">planned</span></li>
+      <li><span class="no">6.3</span><span class="name">Recovery (ARIES)</span><span class="status planned">planned</span></li>
+      <li><span class="no">6.4</span><span class="name">Checkpoints and crash testing</span><span class="status planned">planned</span></li>
+    </ol>
+    <p class="milestone"><b>Milestone:</b> <code>kill -9</code> mid-workload, restart: every committed row is there, no uncommitted ones.</p>
+  </section>
+
+  <section class="phase">
+    <h2>Phase 7 — Transactions and concurrency</h2>
+    <p class="goal">Many users at once, without corrupting each other's work.</p>
+    <ol>
+      <li><span class="no">7.1</span><span class="name">Transactions and isolation</span><span class="status planned">planned</span></li>
+      <li><span class="no">7.2</span><span class="name">Latches and a concurrent B+tree</span><span class="status planned">planned</span></li>
+      <li><span class="no">7.3</span><span class="name">Locking</span><span class="status planned">planned</span></li>
+      <li><span class="no">7.4</span><span class="name">MVCC</span><span class="status planned">planned</span></li>
+      <li><span class="no">7.5</span><span class="name">Garbage collection</span><span class="status planned">planned</span></li>
+    </ol>
+    <p class="milestone"><b>Milestone:</b> many client threads at once; isolation tests pass.</p>
+  </section>
+
+  <section class="phase">
+    <h2>Phase 8 — Server and wire protocol</h2>
+    <p class="goal">Real clients connect over the network.</p>
+    <ol>
+      <li><span class="no">8.1</span><span class="name">Client/server</span><span class="status planned">planned</span></li>
+      <li><span class="no">8.2</span><span class="name">Speaking the PostgreSQL wire protocol</span><span class="status planned">planned</span></li>
+    </ol>
+    <p class="milestone"><b>Milestone:</b> <code>psql</code> connects to your database.</p>
+  </section>
+
+  <section class="phase">
+    <h2>Phase 9 — Distributed</h2>
+    <p class="goal">More than one machine.</p>
+    <ol>
+      <li><span class="no">9.1</span><span class="name">Replication by log shipping</span><span class="status planned">planned</span></li>
+      <li><span class="no">9.2</span><span class="name">Partitioning and sharding</span><span class="status stretch">stretch</span></li>
+      <li><span class="no">9.3</span><span class="name">Consensus with Raft</span><span class="status stretch">stretch</span></li>
+      <li><span class="no">9.4</span><span class="name">Two-phase commit</span><span class="status stretch">stretch</span></li>
+    </ol>
+  </section>
+
+</main>
+</div>
+</body>
+</html>
